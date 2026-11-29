@@ -8,7 +8,9 @@ its arithmetic, conversions and formatting come out exact instead of guessed.
 
 "Eselsbrücke" is the German word for a memory aid: a little bridge that gets you across.
 
-Version 0.2.2. Needs Hermes 0.23 or later, and Hermes Desktop 0.23 or later for the Desktop half
+![The Eselsbrücke dashboard in Hermes Desktop: the world clock, today's pad, the pomodoro, the time-log timer and the tool tiles](docs/screenshot-1.png)
+
+Version 0.2.3. Needs Hermes 0.23 or later, and Hermes Desktop 0.23 or later for the Desktop half
 (older Desktop builds read at most 512 KiB of a plugin file).
 
 Coming from 0.1: update the plugin where your Hermes backend runs and on the computer with Hermes
@@ -42,6 +44,16 @@ which side to update.
 - Every tool has an **Ask Hermes** button: a new chat opens with the tool drafted, and you press send.
 - What you typed into a tool is still there when you come back from another tool. It is kept in
   memory only, never written to disk, and is gone when Desktop restarts.
+
+## Screens
+
+![A pomodoro running: the timer in the card, its minutes left in the status-bar chip](docs/screenshot-2.png)
+
+![The world clock: your places side by side, each with its time, its offset from you and a 24-hour bar, plus Unix timestamps both ways](docs/screenshot-3.png)
+
+![The time log: billable timers per client and project, edits kept, weekly totals with an hourly rate in the client's currency, CSV](docs/screenshot-4.png)
+
+![Settings: the status-bar chip, the sidebar row and its position, a switch per tool, the pomodoro rhythm, alerts and the saved versions](docs/screenshot-5.png)
 
 ## Tools
 

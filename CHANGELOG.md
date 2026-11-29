@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- Release screenshots for the README and the catalog entry: the dashboard, a pomodoro running with
+  its status-bar chip, the world clock, the time log and the settings page, rendered off-device
+  against sample data. No behaviour change.
+
 ## 0.2.2
 
 - Time-zone conversion returns the canonical spelling of a known zone on case-insensitive hosts,
