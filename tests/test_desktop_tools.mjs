@@ -30,7 +30,7 @@ const expand = n => (n == null || typeof n !== 'object' ? n : Array.isArray(n) ?
 
 await t.test('the bundle under test carries the harness version', async () => {
   const { M } = await fresh(file)
-  assert.strictEqual(M.VERSION, '0.2.3')
+  assert.strictEqual(M.VERSION, '0.2.4')
 })
 
 await t.test('world clock: adding a place appends it, and the save body is the whole document with the new list', async () => {
@@ -81,9 +81,30 @@ await t.test('world clock: 12 places is the limit, and the picker says so', asyn
   const thirteenth = C.nextClocks(twelfth.clocks, { type: 'add', zone: 'America/Lima', label: 'Lima' }, 'Berlin')
   assert.deepStrictEqual(thirteenth, { ok: false, message: '12 saved places is the most. Remove one to add another.' })
   assert.deepStrictEqual(C.pickerState('lima', twelfth.clocks, BERLIN, WINTER), { full: true, results: [], note: '12 saved places is the most. Remove one to add another.' })
-  // a full list can still lose a place and rename one
+  // a full list can still lose a place, rename one, and reorder them
   assert.strictEqual(C.nextClocks(twelfth.clocks, { type: 'remove', label: 'Mumbai' }, 'Berlin').clocks.length, 11)
   assert.strictEqual(C.nextClocks(twelfth.clocks, { type: 'rename', label: 'Mumbai', to: 'Bombay' }, 'Berlin').ok, true)
+  const moved = C.nextClocks(twelfth.clocks, { type: 'move', label: 'Mumbai', dir: -1 }, 'Berlin')
+  assert.strictEqual(moved.ok && moved.changed, true)
+  assert.strictEqual(moved.clocks[10].label, 'Mumbai')
+})
+
+await t.test('world clock: moving places up and down reorders the list and skips hidden home duplicates', async () => {
+  const { M } = await fresh(file)
+  const C = M.clockTool
+  const three = [{ zone: 'UTC', label: 'UTC' }, { zone: 'America/New_York', label: 'New York' }, { zone: 'Asia/Tokyo', label: 'Tokyo' }]
+  const up = C.nextClocks(three, { type: 'move', label: 'Tokyo', dir: -1 }, 'Berlin', BERLIN)
+  assert.deepStrictEqual(up.clocks.map(c => c.label), ['UTC', 'Tokyo', 'New York'])
+  assert.strictEqual(up.changed, true)
+  const down = C.nextClocks(three, { type: 'move', label: 'UTC', dir: 1 }, 'Berlin', BERLIN)
+  assert.deepStrictEqual(down.clocks.map(c => c.label), ['New York', 'UTC', 'Tokyo'])
+  // boundary moves are no-ops
+  assert.strictEqual(C.nextClocks(three, { type: 'move', label: 'UTC', dir: -1 }, 'Berlin', BERLIN).changed, false)
+  assert.strictEqual(C.nextClocks(three, { type: 'move', label: 'Tokyo', dir: 1 }, 'Berlin', BERLIN).changed, false)
+  // living in New York hides the saved New York duplicate; moving Tokyo up swaps past it with UTC
+  const skipHome = C.nextClocks(three, { type: 'move', label: 'Tokyo', dir: -1 }, 'New York', 'America/New_York')
+  assert.deepStrictEqual(skipHome.clocks.map(c => c.label), ['Tokyo', 'New York', 'UTC'])
+  assert.strictEqual(C.nextClocks(three, { type: 'move', label: 'Lima', dir: -1 }, 'Berlin', BERLIN).ok, false)
 })
 
 await t.test('world clock: home is the first row and is never doubled; a zone Desktop does not know is left out', async () => {
@@ -167,6 +188,7 @@ await t.test('world clock: without Hermes the rows come from the list kept on th
   assert.match(text(all.find(n => n.props.className === 'banner')), /^Not connected to Hermes\. The clock keeps running/)
   assert.strictEqual(all.find(n => n.props['aria-label'] === 'Add a place').props.disabled, true)
   assert.ok(!all.some(n => /^Remove /.test(n.props['aria-label'] || '')), 'a remove button while nothing can be saved')
+  assert.ok(!all.some(n => /^Move .* (up|down)$/.test(n.props['aria-label'] || '')), 'a move button while nothing can be saved')
   assert.ok(!all.some(n => n.props.className === 'lbl'), 'a label that can be renamed while nothing can be saved')
   // the timestamp block reads its draft (smart paste fills it) and works without the backend
   assert.strictEqual(all.find(n => n.props['aria-label'] === 'Unix seconds, milliseconds or a date').props.value, '1794253202')
@@ -179,20 +201,48 @@ await t.test('world clock: without Hermes the rows come from the list kept on th
 
 const ENTRY = { id: 'e1', client: 'Acme', project: 'Site', note: 'export bugs', start: '2026-11-09T09:00:12+01:00', end: '2026-11-09T11:30:00+01:00', hours: 2.5, running: false }
 
-await t.test('time log: the edit row becomes an edit op with only what changed, on the entry\'s own day and offset', async () => {
+await t.test('time log: the edit row becomes an edit op with only what changed, including date, times and duration', async () => {
   const { M } = await fresh(file)
   const T = M.timelogTool
   const f = T.editFields(ENTRY)
-  assert.deepStrictEqual(f, { client: 'Acme', project: 'Site', note: 'export bugs', from: '09:00', to: '11:30' })
+  assert.deepStrictEqual(f, { date: '2026-11-09', client: 'Acme', project: 'Site', note: 'export bugs', from: '09:00', to: '11:30', duration: '' })
   assert.deepStrictEqual(T.editOp(ENTRY, f), { ok: true, body: null }, 'an untouched row asks for a save')
   assert.deepStrictEqual(T.editOp(ENTRY, { ...f, to: '12:15', note: ' export bugs,  both ' }),
     { ok: true, body: { op: 'edit', entry_id: 'e1', fields: { note: 'export bugs, both', end: '2026-11-09T12:15:00+01:00' } } })
   assert.deepStrictEqual(T.editOp(ENTRY, { ...f, from: '8:45', client: 'Acme GmbH', project: '' }).body.fields, { client: 'Acme GmbH', project: '', start: '2026-11-09T08:45:00+01:00' })
+  // moving an entry to another date moves both start and end and keeps its offset
+  assert.deepStrictEqual(T.editOp(ENTRY, { ...f, date: '2026-11-08' }).body.fields,
+    { start: '2026-11-08T09:00:00+01:00', end: '2026-11-08T11:30:00+01:00' })
+  // editing duration computes end from start + minutes
+  assert.deepStrictEqual(T.editOp(ENTRY, { ...f, date: '2026-11-08', duration: '2h' }).body.fields,
+    { start: '2026-11-08T09:00:00+01:00', end: '2026-11-08T11:00:00+01:00' })
+  assert.deepStrictEqual(T.editOp(ENTRY, { ...f, duration: '1:45' }).body.fields,
+    { end: '2026-11-09T10:45:12+01:00' })
   // an entry written through the outbox carries the Mac's offset; the edited time stays on that clock
   const outbox = { ...ENTRY, start: '2026-11-09T11:00:05-05:00', end: '2026-11-09T12:00:00-05:00' }
   assert.deepStrictEqual(T.editOp(outbox, { ...T.editFields(outbox), to: '18:40' }).body.fields, { end: '2026-11-09T18:40:00-05:00' })
   const utc = { ...ENTRY, start: '2026-11-09T08:00:00Z', end: '2026-11-09T09:00:00Z' }
   assert.deepStrictEqual(T.editOp(utc, { ...T.editFields(utc), to: '09:30' }).body.fields, { end: '2026-11-09T09:30:00Z' })
+})
+
+await t.test('time log: manual add builds an add op with date, duration or start/end times', async () => {
+  const { M } = await fresh(file)
+  const T = M.timelogTool
+  assert.deepStrictEqual([T.parseMinutes('30'), T.parseMinutes('120'), T.parseMinutes('2h'), T.parseMinutes('1.5h'), T.parseMinutes('2h 30m'), T.parseMinutes('1:30')],
+    [30, 120, 120, 90, 150, 90])
+  assert.deepStrictEqual([T.parseMinutes(''), T.parseMinutes('0'), T.parseMinutes('-5'), T.parseMinutes('abc')], [null, null, null, null])
+  const now = new Date('2026-11-09T10:00:00Z')
+  assert.deepStrictEqual(T.addOp({ client: 'Acme', project: 'Site', note: 'forgot yesterday', date: '2026-11-08', minutes: '2h' }, now),
+    { ok: true, date: '2026-11-08', body: { op: 'add', fields: { client: 'Acme', project: 'Site', note: 'forgot yesterday', date: '2026-11-08', minutes: 120 }, source: 'page' } })
+  assert.deepStrictEqual(T.addOp({ client: 'Acme', project: '', note: '', date: '2026-11-08', from: '9:00', to: '11:30' }, now),
+    { ok: true, date: '2026-11-08', body: { op: 'add', fields: { client: 'Acme', project: '', note: '', date: '2026-11-08', start: '09:00', end: '11:30' }, source: 'page' } })
+  assert.deepStrictEqual(T.addOp({ client: 'Acme', date: '2026-11-08', from: '14:00', minutes: '90' }, now),
+    { ok: true, date: '2026-11-08', body: { op: 'add', fields: { client: 'Acme', project: '', note: '', date: '2026-11-08', start: '14:00', minutes: 90 }, source: 'page' } })
+  assert.strictEqual(T.addOp({ client: '', date: '2026-11-08', minutes: '60' }, now).ok, false)
+  assert.strictEqual(T.addOp({ client: 'Acme', date: '2026-02-30', minutes: '60' }, now).ok, false)
+  assert.strictEqual(T.addOp({ client: 'Acme', date: '2026-11-08', from: '11:00', to: '09:00' }, now).ok, false)
+  assert.strictEqual(T.addOp({ client: 'Acme', date: '2026-11-08', from: '09:00', to: '11:00', minutes: '120' }, now).ok, false)
+  assert.strictEqual(T.addOp({ client: 'Acme', date: '2026-11-08' }, now).ok, false)
 })
 
 await t.test('time log: an edit that cannot be right is refused before it is sent', async () => {
@@ -206,6 +256,9 @@ await t.test('time log: an edit that cannot be right is refused before it is sen
   assert.deepStrictEqual(T.editOp(ENTRY, { ...f, to: '08:00' }), { ok: false, error: 'The end lies before the start.' })
   assert.deepStrictEqual(T.editOp(ENTRY, { ...f, from: '11:45' }), { ok: false, error: 'The end lies before the start.' })
   assert.strictEqual(T.editOp(ENTRY, { ...f, from: '11:30' }).ok, true)
+  assert.deepStrictEqual(T.editOp(ENTRY, { ...f, date: '2026-02-30' }), { ok: false, error: 'Write a date like 2026-11-09.' })
+  assert.deepStrictEqual(T.editOp(ENTRY, { ...f, duration: 'abc' }), { ok: false, error: 'Write a duration like 90, 2h or 1:30.' })
+  assert.deepStrictEqual(T.editOp(ENTRY, { ...f, to: '12:00', duration: '2h' }), { ok: false, error: 'Change either To or duration, not both.' })
 })
 
 await t.test('time log: an amount shows its currency, euros as before, and a total without one counts as euros', async () => {

@@ -83,9 +83,11 @@ export function openDetected(found, open) {
   return true
 }
 
-/** The world clock widget's rows: this computer's zone first (`you`), then up to `limit` saved places. */
-export function clockRows(clocks, now, home = homeZone(), limit = 4) {
-  return clockPlaces(clocks, home).slice(0, limit + 1).map((p, i) => ({ ...clockRow(p, home, now), you: i === 0 }))
+/** The world clock widget's rows: this computer's zone first (`you`), then every saved place (or up to `limit`). */
+export function clockRows(clocks, now, home = homeZone(), limit = Infinity) {
+  const all = clockPlaces(clocks, home)
+  const shown = limit != null && Number.isFinite(limit) ? all.slice(0, limit + 1) : all
+  return shown.map((p, i) => ({ ...clockRow(p, home, now), you: i === 0 }))
 }
 
 /** The pad widget's lines: today's lines that are not done (queued prompts have their own list in the
@@ -132,7 +134,8 @@ export function lastColour(text) {
 
 function ClockWidget({ clocks }) {
   const now = useValue($tick)
-  return h('div', null, clockRows(clocks, now).map((r, i) => jsx('div', { className: 'cr', children: [
+  const rows = clockRows(clocks, now)
+  return h('div', { className: rows.length > 5 ? 'clocks-list compact' : 'clocks-list' }, rows.map((r, i) => jsx('div', { className: 'cr', children: [
     jsx('span', { className: r.daylight ? 'sun' : 'moon', title: r.daylight ? 'Day there' : 'Night there' }, 'i'),
     jsx('span', { className: 'nm', children: [r.label, r.day ? jsx('span', { className: 'badge', children: r.day }, 'd') : null] }, 'n'),
     jsx('span', { className: 'tm', children: r.time }, 't'),

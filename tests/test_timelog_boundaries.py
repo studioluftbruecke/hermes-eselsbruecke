@@ -245,3 +245,27 @@ def test_clearing_end_never_leaves_two_timers_running(tmp_path, tl):
     tl.apply_op(s, {"op": "stop"}, "user", now=at(2))
     reopened = tl.apply_op(s, {"op": "edit", "entry_id": done["id"], "fields": {"end": ""}}, "user", now=at(2))
     assert reopened["entry"]["end"] is None
+
+
+@pytest.mark.parametrize("bad_fields", [
+    {"client": "Acme", "date": "2026-02-30", "minutes": 60},
+    {"client": "Acme", "date": "yesterday", "minutes": 60},
+    {"client": "Acme", "date": 20261108, "minutes": 60},
+    {"client": "Acme", "date": "2026-11-08", "start": "25:00", "end": "26:00"},
+    {"client": "Acme", "date": "2026-11-08", "start": "11:00", "end": "09:00"},
+    {"client": "Acme", "date": "2026-11-08", "start": "09:00", "end": "11:00", "minutes": 120},
+])
+def test_manual_add_rejects_malformed_date_or_times(routes, bad_fields):
+    api, _store = routes
+    status, out = api.timelog_post({"op": "add", "fields": bad_fields})
+    assert status == 400 and out["error"] == "invalid", (bad_fields, status, out)
+
+
+def test_edit_rejects_bad_date_and_empty_client(routes, tl):
+    api, store = routes
+    eid = tl.apply_op(store, {"op": "add", "fields": {"client": "Acme", "minutes": 60, "end": at(1).isoformat()}},
+                      "user", now=at(1))["entry"]["id"]
+    for bad in ({"date": "2026-02-30"}, {"date": ""}, {"date": 20261108}, {"client": "   "}, {"minutes": -10},
+                {"start": "09:00", "end": "10:00", "minutes": 60}):
+        status, out = api.timelog_post({"op": "edit", "entry_id": eid, "fields": bad})
+        assert status == 400 and out["error"] == "invalid", (bad, status, out)

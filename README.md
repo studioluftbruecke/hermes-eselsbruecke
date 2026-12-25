@@ -10,7 +10,7 @@ its arithmetic, conversions and formatting come out exact instead of guessed.
 
 ![The Eselsbrücke dashboard in Hermes Desktop: the world clock, today's pad, the pomodoro, the time-log timer and the tool tiles](docs/screenshot-1.png)
 
-Version 0.2.3. Needs Hermes 0.23 or later, and Hermes Desktop 0.23 or later for the Desktop half
+Version 0.2.4. Needs Hermes 0.23 or later, and Hermes Desktop 0.23 or later for the Desktop half
 (older Desktop builds read at most 512 KiB of a plugin file).
 
 Coming from 0.1: update the plugin where your Hermes backend runs and on the computer with Hermes

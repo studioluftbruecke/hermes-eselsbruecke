@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4
+
+Update both halves: the plugin where Hermes runs and the one Hermes Desktop loads.
+
+- **Time log:** add manual entries on any date (for example, yesterday) using either a duration
+  (`90`, `2h`, `1:30`) or start/end clock times; edit an existing entry's date, start/end times,
+  duration, client, project and note in place (including moving entries to another day or week).
+  The agent's `eselsbruecke_timelog` tool accepts `date` and `minutes` on both `add` and `edit`.
+- **World clock:** the dashboard widget now shows all saved places (up to 12 plus home) in a
+  compact scrollable list instead of stopping at 4, and the World clock page adds up/down buttons
+  to reorder saved places.
+
 ## 0.2.3
 
 - Release screenshots for the README and the catalog entry: the dashboard, a pomodoro running with

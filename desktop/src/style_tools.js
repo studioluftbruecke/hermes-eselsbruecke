@@ -16,7 +16,7 @@ export const TOOLS_CSS = `
 .esb .clock .results .z { color: var(--esb-muted); font-size: 11.5px; }
 .esb .clock .results .none { color: var(--esb-muted); font-size: 12px; padding: 6px 8px; }
 .esb .cfull .cr, .esb .cstamp .cr { display: grid; gap: 10px; align-items: center; }
-.esb .cfull .cr { grid-template-columns: 16px minmax(110px, 1.1fr) minmax(120px, 1.4fr) auto 64px 22px; padding: 9px 4px; }
+.esb .cfull .cr { grid-template-columns: 16px minmax(110px, 1.1fr) minmax(120px, 1.4fr) auto 64px auto; padding: 9px 4px; }
 .esb .cstamp .cr { grid-template-columns: 16px minmax(0, 1fr) auto auto; padding: 5px 2px; }
 .esb .cfull .cr + .cr, .esb .cstamp .cr + .cr { border-top: 1px solid color-mix(in srgb, var(--esb-line) 65%, transparent); }
 .esb .cfull svg.ic { width: 14px; height: 14px; color: var(--esb-muted); fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; flex: none; }
@@ -34,6 +34,10 @@ export const TOOLS_CSS = `
 .esb .cfull .bar24 i.be { background: color-mix(in srgb, var(--esb-acc) 26%, transparent); }
 .esb .cfull .bar24 i.bw { background: color-mix(in srgb, var(--esb-acc) 70%, transparent); }
 .esb .cfull .bar24 i.now { outline: 1.5px solid var(--esb-fg); outline-offset: 0; }
+.esb .cfull .cacts { display: inline-flex; align-items: center; gap: 2px; justify-content: flex-end; }
+.esb .cfull .mv { border: 0; background: none; color: var(--esb-muted); cursor: pointer; font: inherit; padding: 2px 3px; border-radius: 4px; display: inline-grid; place-items: center; }
+.esb .cfull .mv:hover { color: var(--esb-fg); background: var(--esb-sunk); }
+.esb .cfull .mv:disabled { opacity: .35; cursor: default; background: none; color: var(--esb-muted); }
 .esb .cfull .rm { border: 0; background: none; color: var(--esb-muted); cursor: pointer; font: inherit; padding: 0 4px; border-radius: 4px; }
 .esb .cfull .rm:hover { color: var(--esb-red); }
 .esb .cfull .rm:disabled { opacity: .5; cursor: default; }
@@ -48,7 +52,7 @@ export const TOOLS_CSS = `
 .esb .cstamp .pair { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 @container esbclock (max-width: 430px) {
   .esb .cfull .bar24 { display: none; }
-  .esb .cfull .cr { grid-template-columns: 16px minmax(0, 1fr) auto 52px 22px; }
+  .esb .cfull .cr { grid-template-columns: 16px minmax(0, 1fr) auto 52px auto; }
   .esb .cfull .rl { min-width: 0; }
   .esb .cstamp .cr { grid-template-columns: minmax(0, 1fr) auto auto; }
   .esb .cstamp .cr > span:first-child { display: none; }
@@ -57,8 +61,11 @@ export const TOOLS_CSS = `
 .esb .pline .tx .t { cursor: text; }
 .esb .pline > .inp { width: 100%; }
 .esb .pline .hint { font-size: 12px; color: var(--esb-muted); white-space: nowrap; align-self: center; }
+.esb .tl-manual { padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--esb-line) 65%, transparent); }
 .esb .tl td.day { white-space: nowrap; }
 .esb .tl td .inp { width: 100%; min-width: 64px; }
+.esb .tl td .inp.day-inp { width: 130px; min-width: 0; }
 .esb .tl td .inp.hm { width: 62px; min-width: 0; }
+.esb .tl td .inp.dur { width: 68px; min-width: 0; text-align: right; }
 .esb .tl td .acts { display: flex; gap: 10px; white-space: nowrap; }
 `

@@ -143,7 +143,7 @@ def test_parity_script_without_its_argument_says_how_to_run_it():
     ("test_desktop_surfaces.mjs", 12),
     ("test_desktop_clock.mjs", 9),
     ("test_desktop_dashboard.mjs", 23),
-    ("test_desktop_tools.mjs", 19),
+    ("test_desktop_tools.mjs", 21),
 ])
 def test_desktop_behaviour(name, minimum):
     run = subprocess.run([NODE, str(ROOT / "tests" / name), str(BUILD / "node_modules")],

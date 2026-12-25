@@ -11,8 +11,9 @@ SCHEMA = {
         "The user's billable time log (append-only; every change you make carries your name and can be undone). "
         "action=start {client, project?, note?, billable?: true} starts a timer as a new entry (a running one "
         "stops); stop; "
-        "add {client, project?, note?, start and end (ISO) or minutes}; edit {entry_id, fields: {client, project, "
-        "note, start, end, billable}}; delete {entry_id}; undo reverts your newest change (undoing a start also "
+        "add {client, project?, note?, date? (YYYY-MM-DD), start and end (ISO or HH:MM with date) or minutes}; "
+        "edit {entry_id, fields: {client, project, note, date, start, end, minutes, billable}}; delete {entry_id}; "
+        "undo reverts your newest change (undoing a start also "
         "restarts the timer it stopped, unless another timer runs now; `restarted` lists it, `note` says why "
         "not); week {date?} lists "
         "entries and totals per client and project (with amount and currency when the client has a rate); export {date?} "
@@ -27,7 +28,7 @@ SCHEMA = {
         "start": {"type": "string"}, "end": {"type": "string"}, "minutes": {"type": "number"},
         "entry_id": {"type": "string"},
         "fields": {"type": "object"},
-        "date": {"type": "string", "description": "week/export: any day of the week, YYYY-MM-DD (default today)"},
+        "date": {"type": "string", "description": "YYYY-MM-DD: day of the week for week/export (default today), or entry date for add/edit"},
     }, "required": ["action"]},
 }
 
@@ -62,7 +63,10 @@ def handle(action: str, args: dict, env) -> dict:
             target.write_text(text, encoding="utf-8")
             return {"path": str(target), "rows": len(view["entries"]), "head": text.splitlines()[:4]}
         fields = dict(args.get("fields") or {})
-        for key in ("client", "project", "note", "billable", "start", "end", "minutes"):
+        field_keys = ("client", "project", "note", "billable", "start", "end", "minutes")
+        if action in ("add", "edit"):
+            field_keys = (*field_keys, "date")
+        for key in field_keys:
             if args.get(key) is not None and key not in fields:
                 fields[key] = args[key]
         body: dict = {"op": action, "entry_id": args.get("entry_id")}

@@ -15,8 +15,51 @@ import { enterAdds } from './pad.js'
 
 const time = iso => (iso ? iso.slice(11, 16) : '')
 const tidy = text => String(text ?? '').replace(/\s+/g, ' ').trim()
+const pad2 = n => String(n).padStart(2, '0')
+const MAX_MINUTES = 365 * 24 * 60
 
 export const CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF']
+
+const localDate = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+
+function validDate(text) {
+  const m = tidy(text).match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m) return null
+  const [y, mo, d] = [+m[1], +m[2], +m[3]]
+  const dt = new Date(Date.UTC(y, mo - 1, d))
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return null
+  return `${m[1]}-${m[2]}-${m[3]}`
+}
+
+function validClock(text) {
+  const t = tidy(text).match(/^(\d{1,2}):(\d{2})$/)
+  if (!t || +t[1] > 23 || +t[2] > 59) return null
+  return `${pad2(+t[1])}:${t[2]}`
+}
+
+/** A typed duration as positive minutes: plain minutes ('90'), H:MM ('1:30'), or hours/minutes
+ *  ('2h', '1.5h', '2h 30m'). null when empty or unreadable. */
+export function parseMinutes(text) {
+  const s = tidy(text).toLowerCase()
+  if (!s) return null
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s)
+    return Number.isFinite(n) && n > 0 && n <= MAX_MINUTES ? n : null
+  }
+  const hm = s.match(/^(\d+):(\d{2})$/)
+  if (hm) {
+    const mi = +hm[2]
+    if (mi > 59) return null
+    const total = +hm[1] * 60 + mi
+    return total > 0 && total <= MAX_MINUTES ? total : null
+  }
+  const unit = s.match(/^(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?)?$/)
+  if (unit && (unit[1] || unit[2])) {
+    const total = Math.round(((unit[1] ? Number(unit[1]) * 60 : 0) + (unit[2] ? Number(unit[2]) : 0)) * 100) / 100
+    return Number.isFinite(total) && total > 0 && total <= MAX_MINUTES ? total : null
+  }
+  return null
+}
 
 /** A typed currency as its three-letter code: 'EUR' for an empty field, null for anything else that
  *  is not three letters. */
@@ -42,17 +85,69 @@ export function rateOp(row) {
   return { op: 'client', name, rate: row.rate === '' || row.rate == null ? null : Number(row.rate), currency }
 }
 
-/** What the edit row starts with: the entry's texts and its times as the row shows them. */
-export const editFields = entry => ({ client: entry.client || '', project: entry.project || '', note: entry.note || '', from: time(entry.start), to: time(entry.end) })
+/** The manual-add form as an `add` op with date (YYYY-MM-DD), duration and/or start/end clock times.
+ *  { ok: true, date, body } or { ok: false, error }. */
+export function addOp(f, now = new Date()) {
+  const client = tidy(f.client)
+  if (!client) return { ok: false, error: 'An entry needs a client.' }
+  const date = tidy(f.date) ? validDate(f.date) : localDate(now)
+  if (!date) return { ok: false, error: 'Write a date like 2026-11-09.' }
+  const fromRaw = tidy(f.from)
+  const toRaw = tidy(f.to)
+  const minsRaw = tidy(f.minutes)
+  const from = fromRaw ? validClock(fromRaw) : null
+  const to = toRaw ? validClock(toRaw) : null
+  if (fromRaw && !from) return { ok: false, error: 'Write a time like 09:30.' }
+  if (toRaw && !to) return { ok: false, error: 'Write a time like 09:30.' }
+  const minutes = minsRaw ? parseMinutes(minsRaw) : null
+  if (minsRaw && !minutes) return { ok: false, error: 'Write a duration like 90, 2h or 1:30.' }
+  const fields = { client, project: tidy(f.project), note: tidy(f.note), date }
+  if (from && to) {
+    if (minutes) return { ok: false, error: 'Enter either From/To or a duration, not both.' }
+    if (to < from) return { ok: false, error: 'The end lies before the start.' }
+    fields.start = from
+    fields.end = to
+  } else if (minutes) {
+    if (from) fields.start = from
+    if (to) fields.end = to
+    fields.minutes = minutes
+  } else if (from || to) {
+    return { ok: false, error: 'Enter both From and To, or a duration.' }
+  } else {
+    return { ok: false, error: 'Enter a duration (e.g. 90 or 2h) or From and To times.' }
+  }
+  return { ok: true, date, body: { op: 'add', fields, source: 'page' } }
+}
 
-// An entry's time keeps its day and its UTC offset when the clock time is edited: the row shows the
-// wall time of the stored offset (Hermes' zone, or the Mac's for a click that came through the outbox),
-// and the edited time is meant on that same clock.
-function withTime(iso, hhmm) {
-  const at = String(iso || '').match(/^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/)
-  const t = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/)
-  if (!at || !t || +t[1] > 23 || +t[2] > 59) return null
-  return `${at[1]}T${t[1].padStart(2, '0')}:${t[2]}:00${at[2] || ''}`
+/** What the edit row starts with: the entry's date, texts, times, and an optional duration override. */
+export const editFields = entry => ({
+  date: entry.start ? entry.start.slice(0, 10) : '',
+  client: entry.client || '',
+  project: entry.project || '',
+  note: entry.note || '',
+  from: time(entry.start),
+  to: time(entry.end),
+  duration: '',
+})
+
+// An entry's time keeps its UTC offset when edited: the row shows the wall time of the stored offset
+// (Hermes' zone, or the Mac's for a click that came through the outbox), so edited dates and clock
+// times stay on that same clock.
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/
+
+function withDateTime(iso, day, hhmm) {
+  const at = String(iso || '').match(ISO_RE)
+  const clk = validClock(hhmm)
+  if (!at || !clk || !day) return null
+  return `${day}T${clk}:00${at[7] || ''}`
+}
+
+function shiftIsoMinutes(iso, minutes) {
+  const at = String(iso || '').match(ISO_RE)
+  if (!at) return null
+  const ms = Date.UTC(+at[1], +at[2] - 1, +at[3], +at[4], +at[5], +(at[6] || 0)) + Math.round(minutes * 60000)
+  const d = new Date(ms)
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}${at[7] || ''}`
 }
 
 /** The edit row as an `edit` op holding only what changed.
@@ -61,11 +156,35 @@ export function editOp(entry, f) {
   const fields = {}
   for (const k of ['client', 'project', 'note']) if (tidy(f[k]) !== (entry[k] || '')) fields[k] = tidy(f[k])
   if ('client' in fields && !fields.client) return { ok: false, error: 'An entry needs a client.' }
-  for (const [from, field] of [['from', 'start'], ['to', 'end']]) {
-    if (tidy(f[from]) === time(entry[field])) continue
-    const iso = withTime(entry[field], f[from])
+  const entryStartDay = entry.start ? entry.start.slice(0, 10) : ''
+  const entryEndDay = entry.end ? entry.end.slice(0, 10) : entryStartDay
+  const day = f.date !== undefined ? validDate(f.date) : entryStartDay
+  if (!day) return { ok: false, error: 'Write a date like 2026-11-09.' }
+  const dateChanged = day !== entryStartDay
+  const fromChanged = tidy(f.from) !== time(entry.start)
+  const toChanged = tidy(f.to) !== time(entry.end)
+  const durText = f.duration !== undefined ? tidy(f.duration) : ''
+  if (durText && toChanged) return { ok: false, error: 'Change either To or duration, not both.' }
+  if (dateChanged || fromChanged) {
+    const iso = withDateTime(entry.start, day, f.from)
     if (!iso) return { ok: false, error: 'Write a time like 09:30.' }
-    fields[field] = iso
+    fields.start = iso
+  }
+  if (durText) {
+    const mins = parseMinutes(durText)
+    if (!mins) return { ok: false, error: 'Write a duration like 90, 2h or 1:30.' }
+    const iso = shiftIsoMinutes(fields.start || entry.start, mins)
+    if (!iso) return { ok: false, error: 'Could not compute the end time.' }
+    fields.end = iso
+  } else if (dateChanged || toChanged) {
+    let endDay = day
+    if (dateChanged && !toChanged && entryEndDay && entryStartDay && entryEndDay !== entryStartDay) {
+      const spanDays = Math.round((Date.parse(`${entryEndDay}T12:00:00Z`) - Date.parse(`${entryStartDay}T12:00:00Z`)) / 86400000)
+      endDay = shiftWeek(day, spanDays)
+    }
+    const iso = withDateTime(entry.end, endDay, f.to)
+    if (!iso) return { ok: false, error: 'Write a time like 09:30.' }
+    fields.end = iso
   }
   const start = fields.start || entry.start
   const end = fields.end || entry.end
@@ -100,17 +219,18 @@ export function TimelogTool() {
   const running = useValue($running)
   const outbox = useValue($outbox)
   useValue($tick)
-  const [f, setF] = useDraft(DRAFT.timelogForm, { client: '', project: '', note: '', minutes: '' })
+  const [f, setF] = useDraft(DRAFT.timelogForm, { client: '', project: '', note: '', date: '', from: '', to: '', minutes: '' })
   const [rate, setRate] = useState({ name: '', rate: '', currency: '' })
-  const [edit, setEdit] = useState(null) // the entry being edited: { id, client, project, note, from, to }
+  const [edit, setEdit] = useState(null) // the entry being edited: { id, date, client, project, note, from, to, duration }
   const set = k => v => setF({ ...f, [k]: v })
   const week = q.data && q.data.week
   const clients = (q.data && q.data.clients) || []
 
   const refresh = () => client.invalidateQueries({ queryKey: qk(profile, 'timelog') })
   const run = async body => {
-    await timelogAction(body) // a refusal is already a toast there
+    const sent = await timelogAction(body) // a refusal is already a toast there
     refresh()
+    return sent
   }
   /** One click the backend answers at once. False when it refused (the reason is a toast). */
   const click = async body => {
@@ -124,19 +244,33 @@ export function TimelogTool() {
       return false
     }
   }
+  const addManual = async () => {
+    const out = addOp({ ...f, date: f.date || localDate() })
+    if (!out.ok) return alertBoth('Eselsbrücke', out.error, 'warning')
+    const sent = await run(out.body)
+    if (sent && (sent.ok || sent.queued)) {
+      setF({ ...f, from: '', to: '', minutes: '', note: '' })
+      if (week && (out.date < week.from || out.date > week.to)) setDate(out.date)
+    }
+    return undefined
+  }
   const saveEdit = async entry => {
     const out = editOp(entry, edit)
     if (!out.ok) return alertBoth('Eselsbrücke', out.error, 'warning')
     // a refused edit keeps the fields open
-    if (!out.body || (await click(out.body))) setEdit(null)
+    if (!out.body || (await click(out.body))) {
+      setEdit(null)
+      if (out.body && out.body.fields && out.body.fields.start) refresh()
+    }
     return undefined
   }
   const editCell = (entry, k, label, props) => h(Input, { value: edit[k], onChange: v => setEdit({ ...edit, [k]: v }), 'aria-label': label,
     onKeyDown: e => (enterAdds(e) ? saveEdit(entry) : e.key === 'Escape' ? setEdit(null) : null), ...props })
   // a text field, not a time picker: the picker follows the computer's 12 or 24 hour setting, the rows are always 24 hour
-  const clockCell = (entry, k, label) => editCell(entry, k, label, { className: 'inp mono hm', placeholder: '09:30', maxLength: 5, inputMode: 'numeric' })
+  const clockCell = (entry, k, label, extra) => editCell(entry, k, label, { className: 'inp mono hm', placeholder: '09:30', maxLength: 5, inputMode: 'numeric', ...(extra || {}) })
   const rateBody = rateOp(rate)
   const fields = () => ({ client: f.client.trim(), project: f.project.trim(), note: f.note.trim() })
+  const manualReady = Boolean(f.client.trim() && (tidy(f.minutes) || (tidy(f.from) && tidy(f.to))))
   const runningHours = running ? Math.max(0, Date.now() - new Date(running.start).getTime()) / 3600000 : 0
 
   return h('div', { className: 'col' },
@@ -165,23 +299,32 @@ export function TimelogTool() {
       h('datalist', { id: 'esb-clients' }, clients.map(c => jsx('option', { value: c.name }, c.name))),
       h('div', { className: 'row' },
         h(Btn, { pri: true, disabled: !f.client.trim(), onClick: () => run({ op: 'start', fields: fields(), source: 'page' }) }, 'Start timer'),
-        h('span', { className: 'muted small' }, 'or add'),
-        h(Input, { type: 'number', min: 1, value: f.minutes, onChange: set('minutes'), placeholder: 'min', style: { width: 80 } }),
-        h(Btn, { disabled: !f.client.trim() || !Number(f.minutes), onClick: () => run({ op: 'add', fields: { ...fields(), minutes: Number(f.minutes) }, source: 'page' }) }, 'Add minutes'),
         h('span', { className: 'grow' }),
-        h(Btn, { onClick: () => click({ op: 'undo' }) }, 'Undo last change'))),
+        h(Btn, { onClick: () => click({ op: 'undo' }) }, 'Undo last change')),
+      h('div', { className: 'row tl-manual' },
+        h('span', { className: 'muted small' }, 'Manual entry'),
+        h(Input, { type: 'date', value: f.date || localDate(), onChange: set('date'), 'aria-label': 'Date', className: 'inp mono', style: { width: 136 } }),
+        h(Input, { value: f.from, onChange: set('from'), placeholder: '09:00', maxLength: 5, inputMode: 'numeric', 'aria-label': 'From', className: 'inp mono', style: { width: 64 },
+          onKeyDown: e => enterAdds(e) && addManual() }),
+        h('span', { className: 'muted small' }, '–'),
+        h(Input, { value: f.to, onChange: set('to'), placeholder: '11:00', maxLength: 5, inputMode: 'numeric', 'aria-label': 'To', className: 'inp mono', style: { width: 64 },
+          onKeyDown: e => enterAdds(e) && addManual() }),
+        h('span', { className: 'muted small' }, 'or'),
+        h(Input, { value: f.minutes, onChange: set('minutes'), placeholder: 'min', 'aria-label': 'Duration', title: 'Minutes or duration, e.g. 90, 2h, 1:30', className: 'inp mono', style: { width: 78 },
+          onKeyDown: e => enterAdds(e) && addManual() }),
+        h(Btn, { disabled: !manualReady, onClick: addManual }, 'Add entry'))),
     week ? h('div', { className: 'panel' },
       h('table', { className: 'tl' },
         h('thead', null, h('tr', null, ['Day', 'From', 'To', 'Client', 'Project', 'Note', 'Hours', ''].map(x => jsx('th', { children: x }, x)))),
         h('tbody', null, week.entries.length ? week.entries.map(e => (edit && edit.id === e.id && !e.running
           ? jsx('tr', { children: [
-            jsx('td', { className: 'day', children: e.start.slice(5, 10) }, 'd'),
+            jsx('td', { className: 'day', children: editCell(e, 'date', 'Date', { type: 'date', className: 'inp mono day-inp' }) }, 'd'),
             jsx('td', { children: clockCell(e, 'from', 'From') }, 's'),
-            jsx('td', { children: clockCell(e, 'to', 'To') }, 'e'),
+            jsx('td', { children: clockCell(e, 'to', 'To', { onChange: v => setEdit({ ...edit, to: v, duration: '' }) }) }, 'e'),
             jsx('td', { children: editCell(e, 'client', 'Client', { maxLength: 200, list: 'esb-clients', autoFocus: true }) }, 'c'),
             jsx('td', { children: editCell(e, 'project', 'Project', { maxLength: 200 }) }, 'p'),
             jsx('td', { children: editCell(e, 'note', 'Note', { maxLength: 200 }) }, 'n'),
-            jsx('td', { className: 'n', children: hours(e.hours) }, 'h'),
+            jsx('td', { className: 'n', children: editCell(e, 'duration', 'Duration', { className: 'inp mono dur', placeholder: hours(e.hours), title: 'Duration, e.g. 90, 2h, 1:30' }) }, 'h'),
             jsx('td', { children: h('span', { className: 'acts' },
               h('button', { type: 'button', className: 'link', onClick: () => saveEdit(e) }, 'save'),
               h('button', { type: 'button', className: 'link', onClick: () => setEdit(null) }, 'cancel')) }, 'x'),

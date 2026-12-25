@@ -62,6 +62,30 @@ def _iso(when: dt.datetime) -> str:
     return when.isoformat(timespec="seconds")
 
 
+_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_CLOCK_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
+
+
+def _parse_date(value: Any) -> dt.date:
+    if not isinstance(value, str) or not _DATE_RE.match(value.strip()):
+        raise TimelogError("invalid", f"not a date: {value!r} (use YYYY-MM-DD)")
+    try:
+        return dt.date.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise TimelogError("invalid", f"not a date: {value!r} (use YYYY-MM-DD)") from exc
+
+
+def _parse_clock_or_iso(value: Any, day: Optional[dt.date], tz: Optional[dt.tzinfo]) -> dt.datetime:
+    if day is not None and isinstance(value, str):
+        m = _CLOCK_RE.match(value.strip())
+        if m:
+            h, mi, sec = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+            if not (0 <= h <= 23 and 0 <= mi <= 59 and 0 <= sec <= 59):
+                raise TimelogError("invalid", f"not a time: {value!r} (use HH:MM, 00:00 to 23:59)")
+            return dt.datetime(day.year, day.month, day.day, h, mi, sec, tzinfo=tz or clock.now().tzinfo)
+    return _parse(value)
+
+
 def _id(body: dict, key: str, known) -> Optional[str]:
     """An entry or op id from a request, or None when absent: text up to MAX_ID characters, or any id
     in `known` (0.2.0 stored the agent's ids as sent, numbers and longer text too, and its page or
@@ -321,7 +345,7 @@ def _validate_fields(fields: dict, partial: bool) -> dict:
             out[k] = bool(v)
         else:
             out[k] = " ".join(str(v or "").split())[:200]
-    if not partial and not out.get("client"):
+    if (not partial or "client" in out) and not out.get("client"):
         raise TimelogError("invalid", "a time-log entry needs a client (a name; use 'internal' for your own work)")
     if out.get("start") and out.get("end") and _parse(out["end"]) < _parse(out["start"]):
         raise TimelogError("invalid", "end lies before start")
@@ -371,14 +395,42 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
             if not isinstance(body.get("fields") or {}, dict):
                 raise TimelogError("invalid", "fields must be an object")
             f = dict(body.get("fields") or {})
+            has_date = "date" in f and f["date"] is not None
+            date_val = f.pop("date", None)
+            day = _parse_date(date_val) if has_date else None
+            has_minutes = "minutes" in f and f["minutes"] is not None
             minutes = f.pop("minutes", None)
-            if minutes and not f.get("start"):
-                end = _parse(f["end"]) if f.get("end") else at
+            tz = at.tzinfo or clock.now().tzinfo
+            has_start, has_end = bool(f.get("start")), bool(f.get("end"))
+            if has_minutes:
+                if has_start and has_end:
+                    raise TimelogError("invalid", "send either start and end, or minutes")
+                mins = _minutes(minutes)
                 try:
-                    start = end - dt.timedelta(minutes=_minutes(minutes))
+                    if has_start:
+                        start = _parse_clock_or_iso(f["start"], day, tz)
+                        end = start + dt.timedelta(minutes=mins)
+                    elif has_end:
+                        end = _parse_clock_or_iso(f["end"], day, tz)
+                        start = end - dt.timedelta(minutes=mins)
+                    elif day is not None:
+                        cand = at - dt.timedelta(minutes=mins) if day == at.date() else None
+                        if cand is not None and cand.date() == day:
+                            start, end = cand, at
+                        else:
+                            start = dt.datetime(day.year, day.month, day.day, 9, 0, tzinfo=tz)
+                            end = start + dt.timedelta(minutes=mins)
+                    else:
+                        end = at
+                        start = end - dt.timedelta(minutes=mins)
                 except OverflowError as exc:
-                    raise TimelogError("invalid", "that start would fall before year 1") from exc
+                    raise TimelogError("invalid", "that time would fall out of range") from exc
                 f = {**f, "start": _iso(start), "end": _iso(end)}
+            elif day is not None:
+                if has_start:
+                    f["start"] = _iso(_parse_clock_or_iso(f["start"], day, tz))
+                if has_end:
+                    f["end"] = _iso(_parse_clock_or_iso(f["end"], day, tz))
             fields = _validate_fields(f, False)
             if not fields.get("start") or not fields.get("end"):
                 raise TimelogError("invalid", "add needs start and end (or minutes)")
@@ -390,10 +442,54 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
                 raise TimelogError("unknown_entry", f"no entry {eid!r}")
             op["entry_id"] = eid
             if kind == "edit":
-                fields = _validate_fields(body.get("fields") or {}, True)
+                if not isinstance(body.get("fields") or {}, dict):
+                    raise TimelogError("invalid", "fields must be an object")
+                raw = dict(body.get("fields") or {})
+                has_date = "date" in raw and raw["date"] is not None
+                date_val = raw.pop("date", None)
+                day = _parse_date(date_val) if has_date else None
+                has_minutes = "minutes" in raw and raw["minutes"] is not None
+                minutes = raw.pop("minutes", None)
+                existing = entries[eid]
+                cur_start = _parse(existing["start"])
+                cur_end = _parse(existing["end"]) if existing.get("end") else None
+                tz = cur_start.tzinfo or at.tzinfo or clock.now().tzinfo
+                has_start, has_end = bool(raw.get("start")), bool(raw.get("end"))
+                clearing_end = "end" in raw and not raw["end"]
+                if has_minutes:
+                    if has_start and has_end:
+                        raise TimelogError("invalid", "send either start and end, or minutes")
+                    if clearing_end:
+                        raise TimelogError("invalid", "cannot set minutes while clearing end")
+                    mins = _minutes(minutes)
+                if has_start:
+                    new_start = _parse_clock_or_iso(raw["start"], day or cur_start.date(), tz)
+                    raw["start"] = _iso(new_start)
+                elif day is not None:
+                    new_start = cur_start.replace(year=day.year, month=day.month, day=day.day)
+                    raw["start"] = _iso(new_start)
+                else:
+                    new_start = cur_start
+                if has_end:
+                    end_day = day or (cur_end.date() if cur_end else cur_start.date())
+                    new_end = _parse_clock_or_iso(raw["end"], end_day, tz)
+                    raw["end"] = _iso(new_end)
+                    if has_minutes:
+                        try:
+                            raw["start"] = _iso(new_end - dt.timedelta(minutes=mins))
+                        except OverflowError as exc:
+                            raise TimelogError("invalid", "that start would fall before year 1") from exc
+                elif has_minutes:
+                    try:
+                        raw["end"] = _iso(new_start + dt.timedelta(minutes=mins))
+                    except OverflowError as exc:
+                        raise TimelogError("invalid", "that end would fall out of range") from exc
+                elif day is not None and not clearing_end and cur_end is not None:
+                    raw["end"] = _iso(new_start + (cur_end - cur_start))
+                fields = _validate_fields(raw, True)
                 if not fields:
                     raise TimelogError("invalid", "edit needs fields")
-                merged = {**entries[eid], **fields}
+                merged = {**existing, **fields}
                 if merged.get("end") and _parse(merged["end"]) < _parse(merged["start"]):
                     raise TimelogError("invalid", "end lies before start")
                 others = [e for e in entries.values() if not e["end"] and not e["deleted"] and e["id"] != eid]

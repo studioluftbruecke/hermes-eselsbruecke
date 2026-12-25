@@ -152,6 +152,9 @@ const CSS = `
 .esb .pl input[type=checkbox] { margin: 3px 0 0; accent-color: var(--esb-acc); }
 .esb .pl .tx { overflow-wrap: anywhere; min-width: 0; }
 .esb .pl .dot { text-align: center; color: var(--esb-muted); }
+.esb .clocks-list { max-height: 240px; overflow-y: auto; scrollbar-width: thin; }
+.esb .clocks-list.compact .cr { padding: 3.5px 2px; gap: 8px; }
+.esb .clocks-list.compact .cr .tm { font-size: 13px; }
 .esb .cr { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 5px 2px; }
 .esb .cr + .cr { border-top: 1px solid color-mix(in srgb, var(--esb-line) 65%, transparent); }
 .esb .cr .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

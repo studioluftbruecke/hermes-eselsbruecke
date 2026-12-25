@@ -34,12 +34,12 @@ const ROWS = [
   ['qr', 'QR code', 'design', 'tile', null], ['calc', 'Calculator', 'engine', null, 'eselsbruecke_calc'],
 ]
 const DEFAULT = ['timezones', 'pad', 'pomodoro', 'timelog', 'generate', 'colour', 'formatter', 'diff', 'encode']
-function answer({ off = [], dashboard = DEFAULT, firstRun = false, layout = { chip: 'auto', chip_visible: true } } = {}) {
+function answer({ off = [], dashboard = DEFAULT, firstRun = false, layout = { chip: 'auto', chip_visible: true }, clocks = [{ zone: 'UTC', label: 'UTC' }, { zone: 'America/New_York', label: 'New York' }, { zone: 'Asia/Tokyo', label: 'Tokyo' }] } = {}) {
   const tools = ROWS.map(([id, title, group, kind, agent]) => ({ id, title, group, dashboard: kind, agent_tool: agent, blurb: `What ${title} does.`, on: !off.includes(id),
     options: {}, surfaces: kind ? ['page', 'palette'] : [] }))
   return { ok: true, schema: 2, hash: 'h0', tools, toolbox: { schema: 2, first_run: firstRun,
     modules: Object.fromEntries(tools.map((x, i) => [x.id, { on: x.on, order: i, options: {} }])), dashboard,
-    clocks: [{ zone: 'UTC', label: 'UTC' }, { zone: 'America/New_York', label: 'New York' }, { zone: 'Asia/Tokyo', label: 'Tokyo' }],
+    clocks,
     layout, pomodoro: { rhythm: '25/5', work: 25, short: 5, long: 15, cycles: 4 }, tips: [], alerts: { while_closed: false } } }
 }
 
@@ -63,7 +63,7 @@ const page = (M, props = {}) => draw({ type: M.page.ToolboxPage, props }, new Se
 
 await t.test('the bundle under test carries the harness version', async () => {
   const { M } = await fresh(file)
-  assert.strictEqual(M.VERSION, '0.2.3')
+  assert.strictEqual(M.VERSION, '0.2.4')
 })
 
 await t.test('landing: the sidebar row and the "open" keybind give the dashboard', async () => {
@@ -485,9 +485,9 @@ await t.test('welcome: every tool with its blurb and a switch while first_run, "
 
 await t.test('version mismatch: one sentence that names both versions and the side to update', async () => {
   const { M } = await fresh(file)
-  assert.strictEqual(M.versionNote('0.2.3'), null, 'the same version is a mismatch')
-  assert.strictEqual(M.versionNote('0.3.0'), 'Eselsbrücke is 0.2.3 on this computer and 0.3.0 on your Hermes server. Update Eselsbrücke on this computer.')
-  assert.strictEqual(M.versionNote('0.1.1'), 'Eselsbrücke is 0.2.3 on this computer and 0.1.1 on your Hermes server. Update Eselsbrücke on your Hermes server.')
+  assert.strictEqual(M.versionNote('0.2.4'), null, 'the same version is a mismatch')
+  assert.strictEqual(M.versionNote('0.3.0'), 'Eselsbrücke is 0.2.4 on this computer and 0.3.0 on your Hermes server. Update Eselsbrücke on this computer.')
+  assert.strictEqual(M.versionNote('0.1.1'), 'Eselsbrücke is 0.2.4 on this computer and 0.1.1 on your Hermes server. Update Eselsbrücke on your Hermes server.')
   assert.match(M.versionNote('0.10.0', '0.9.2'), /Update Eselsbrücke on this computer\.$/, '0.10 was read as older than 0.9')
   assert.strictEqual(M.versionNote('0.3.0', 'dev'), null, 'a development bundle complains')
   assert.strictEqual(M.versionNote(undefined), null, 'no answer from /health is a mismatch')
@@ -495,7 +495,7 @@ await t.test('version mismatch: one sentence that names both versions and the si
   const S = M.settings
   const tree = draw({ type: S.SettingsView, props: { data: answer(), health: { version: '0.1.1' }, save: async () => ({}) } })
   assert.match(text(tree), new RegExp(M.VERSION.replace(/\./g, '\\.') + ' on this computer and 0\\.1\\.1 on your Hermes server'))
-  assert.doesNotMatch(text(draw({ type: S.SettingsView, props: { data: answer(), health: { version: '0.2.3' }, save: async () => ({}) } })), /on your Hermes server\./)
+  assert.doesNotMatch(text(draw({ type: S.SettingsView, props: { data: answer(), health: { version: '0.2.4' }, save: async () => ({}) } })), /on your Hermes server\./)
 })
 
 await t.test('settings: sections with the tools by group, the status bar switch and its saves, no presets, no tool id in sight', async () => {
@@ -515,7 +515,7 @@ await t.test('settings: sections with the tools by group, the status bar switch 
   assert.deepStrictEqual(S.rhythmSave(data, 'custom').toolbox.pomodoro, { rhythm: 'custom', work: 25, short: 5, long: 15, cycles: 4 })
 
   const saved = []
-  const tree = draw({ type: S.SettingsView, props: { data, health: { version: '0.2.3', time_zone: { zone: 'Europe/Berlin', offset: '+0100' } }, save: async b => { saved.push(b); return {} } } })
+  const tree = draw({ type: S.SettingsView, props: { data, health: { version: '0.2.4', time_zone: { zone: 'Europe/Berlin', offset: '+0100' } }, save: async b => { saved.push(b); return {} } } })
   assert.ok(String(tree.props.className).split(' ').includes('settings'), 'the page root is not the spaced grid')
   const titles = byClass(tree, 'sec').map(s => text(nodes(s).find(n => n.type === 'h3')))
   assert.deepStrictEqual(titles, ['Status bar', 'Daily tools', 'Code tools', 'Convert tools', 'Design tools', 'For the pad and the agent', 'Pomodoro', 'Alerts', 'Time zone', 'History'])
@@ -550,11 +550,14 @@ await t.test('widgets: what the clock, pad, pomodoro, time log and colour widget
   const clocks = [{ zone: 'America/New_York', label: 'New York' }, { zone: 'Asia/Tokyo', label: 'Tokyo' }, { zone: 'America/Los_Angeles', label: 'San Francisco' },
     { zone: 'Not/AZone', label: 'Nowhere' }, { zone: 'UTC', label: 'UTC' }, { zone: 'Asia/Kolkata', label: 'Mumbai' }, { zone: 'Europe/London', label: 'London' }]
   const rows = D.clockRows(clocks, now, 'Europe/Berlin')
-  assert.deepStrictEqual(rows.map(r => r.label), ['Berlin', 'New York', 'Tokyo', 'San Francisco', 'UTC'], 'home first, then four places a zone exists for')
-  assert.deepStrictEqual(rows.map(r => r.time), ['17:52', '11:52', '01:52', '08:52', '16:52'])
+  assert.deepStrictEqual(rows.map(r => r.label), ['Berlin', 'New York', 'Tokyo', 'San Francisco', 'UTC', 'Mumbai', 'London'], 'home first, then every valid saved place')
+  assert.deepStrictEqual(rows.map(r => r.time), ['17:52', '11:52', '01:52', '08:52', '16:52', '22:22', '16:52'])
   assert.deepStrictEqual([rows[0].you, rows[1].you, rows[2].day, rows[2].relative], [true, false, 'tomorrow', '+8 h'])
   assert.strictEqual(D.clockRows(undefined, now, 'Europe/Berlin').length, 1)
-  assert.deepStrictEqual(D.clockRows(clocks, now, 'America/New_York').map(r => r.label), ['New York', 'Tokyo', 'San Francisco', 'UTC', 'Mumbai'], 'someone in New York sees New York once')
+  assert.deepStrictEqual(D.clockRows(clocks, now, 'America/New_York').map(r => r.label), ['New York', 'Tokyo', 'San Francisco', 'UTC', 'Mumbai', 'London'], 'someone in New York sees New York once')
+  const twelve = Array.from({ length: 12 }, (_, i) => ({ zone: 'UTC', label: `Place ${i + 1}` }))
+  assert.strictEqual(D.clockRows(twelve, now, 'Europe/Berlin').length, 13, 'all 12 saved places plus home appear on the dashboard')
+  assert.strictEqual(D.clockRows(clocks, now, 'Europe/Berlin', 4).length, 5, 'explicit limit still caps when passed')
 
   const day = { date: '2026-11-11', lines: [{ id: 'a', kind: 'todo', text: 'one', done: false }, { id: 'b', kind: 'todo', text: 'two', done: true },
     { id: 'c', kind: 'note', text: 'three', done: false }, { id: 'd', kind: 'prompt', text: 'four', done: false }, { id: 'e', kind: 'reminder', text: 'five', done: false }] }
@@ -604,6 +607,14 @@ await t.test('widgets drawn without the backend: every default widget and tile, 
   const padWidget = nodes(offline).find(n => n.props['data-w'] === 'pad')
   assert.ok(!nodes(padWidget).some(n => n.type === 'input'), 'the pad widget takes a line while offline')
   assert.match(text(padWidget), /Read-only/)
+
+  const sixClocks = [{ zone: 'UTC', label: 'UTC' }, { zone: 'Asia/Tokyo', label: 'Tokyo' }, { zone: 'Asia/Kolkata', label: 'Mumbai' },
+    { zone: 'Europe/London', label: 'London' }, { zone: 'America/Los_Angeles', label: 'San Francisco' }, { zone: 'Australia/Sydney', label: 'Sydney' }]
+  const many = draw({ type: D.Dashboard, props: { data: answer({ clocks: sixClocks }), narrow: false, onOpen: () => {} } })
+  const clockCard = nodes(many).find(n => n.props['data-w'] === 'timezones')
+  const listEl = byClass(clockCard, 'clocks-list')[0]
+  assert.ok(listEl && String(listEl.props.className).includes('compact'), 'clock list uses compact scrollable class past 5 rows')
+  assert.ok(byClass(clockCard, 'cr').length >= 6, 'dashboard clock renders more than 4 saved places')
 })
 
 await t.test('style: a root with both classes is a grid, the settings sections have their gap, and the chip is no pill', async () => {

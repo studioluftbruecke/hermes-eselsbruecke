@@ -10,7 +10,7 @@ import { $connection, alertBoth, storage } from '../core.js'
 import { cityName, clockPlaces, clockRow, copyLine, homeZone, hourBar, places as allPlaces, relativeLabel, resolvePlace, searchPlaces, shiftLabel, utcLabel, validZone, zoneParts } from '../clockmath.js'
 import { DRAFT, useDraft } from '../drafts.js'
 import { convertTimestamp } from '../engines.js'
-import { Btn, ConnectionBanner, Copy, h, Input, Out, ToolHead, useProfile, useToolbox, useToolboxSave } from '../ui.js'
+import { Btn, ConnectionBanner, Copy, h, Icon, Input, Out, ToolHead, useProfile, useToolbox, useToolboxSave } from '../ui.js'
 import { enterAdds } from './pad.js'
 
 export const MAX_CLOCKS = 12
@@ -23,16 +23,28 @@ const sameLabel = (a, b) => String(a).trim().toLowerCase() === String(b).trim().
 const refuse = message => ({ ok: false, message })
 
 /** The saved list after one change, or why not. `action` is { type: 'add', zone, label },
- *  { type: 'remove', label } or { type: 'rename', label, to }. The home row is never in the list, but
- *  its label counts as taken, so no second row carries the same name.
+ *  { type: 'remove', label }, { type: 'rename', label, to } or { type: 'move', label, dir }.
+ *  The home row is never in the list, but its label counts as taken, so no second row carries the same name.
  *  Answers { ok: true, clocks, changed } or { ok: false, message }. */
-export function nextClocks(list, action, homeLabel = '') {
+export function nextClocks(list, action, homeLabel = '', homeZoneId = '') {
   const clocks = (list || []).map(c => ({ ...c }))
   // the label already on the clock under this name (as it is written there), if any
   const taken = (label, except) => (sameLabel(label, homeLabel) ? homeLabel : (clocks.find(c => c !== except && sameLabel(c.label, label)) || {}).label)
   if (action.type === 'remove') {
     const rest = clocks.filter(c => !sameLabel(c.label, action.label))
     return { ok: true, clocks: rest, changed: rest.length !== clocks.length }
+  }
+  if (action.type === 'move') {
+    const dir = action.dir < 0 ? -1 : action.dir > 0 ? 1 : 0
+    if (!dir) return refuse('Direction must be up or down.')
+    const i = clocks.findIndex(c => sameLabel(c.label, action.label))
+    if (i < 0) return refuse(`${action.label} is not on your clock.`)
+    const visible = c => validZone(c.zone) && !(homeZoneId && c.zone === homeZoneId && sameLabel(c.label, homeLabel))
+    let j = i + dir
+    while (j >= 0 && j < clocks.length && !visible(clocks[j])) j += dir
+    if (j < 0 || j >= clocks.length) return { ok: true, clocks, changed: false }
+    ;[clocks[i], clocks[j]] = [clocks[j], clocks[i]]
+    return { ok: true, clocks, changed: true }
   }
   const label = String((action.type === 'rename' ? action.to : action.label) || '').replace(/\s+/g, ' ').trim()
   if (!label) return refuse('A place needs a name.')
@@ -166,7 +178,7 @@ export function ClockTool() {
 
   /** One change to the saved list: refused with a toast, or saved. True when the list is as asked. */
   const change = async action => {
-    const out = nextClocks(saved, action, cityName(home))
+    const out = nextClocks(saved, action, cityName(home), home)
     if (!out.ok) {
       alertBoth('Eselsbrücke', out.message, 'warning')
       return false
@@ -196,7 +208,7 @@ export function ClockTool() {
     else if (e.key === 'Escape') setQuery('')
   }
 
-  const row = (place, r) => {
+  const row = (place, r, idx) => {
     const renaming = !!rename && rename.label === place.label && !place.you && !readOnly
     return jsx('div', { className: 'cr', children: [
       jsx(DayIcon, { daylight: r.daylight }, 'i'),
@@ -214,8 +226,14 @@ export function ClockTool() {
       jsx('span', { className: 'tm', children: r.time }, 't'),
       jsx('span', { className: 'rl', children: place.you ? '' : r.relative }, 'r'),
       place.you || readOnly ? jsx('span', {}, 'x')
-        : jsx('button', { type: 'button', className: 'rm', 'aria-label': `Remove ${place.label}`, title: `Remove ${place.label}`, disabled: busy,
-          onClick: () => change({ type: 'remove', label: place.label }), children: '×' }, 'x'),
+        : jsx('span', { className: 'cacts', children: [
+          jsx('button', { type: 'button', className: 'mv', 'aria-label': `Move ${place.label} up`, title: 'Move up', disabled: busy || idx <= 1,
+            onClick: () => change({ type: 'move', label: place.label, dir: -1 }), children: h(Icon, { name: 'arrow-up', size: 11 }) }, 'u'),
+          jsx('button', { type: 'button', className: 'mv', 'aria-label': `Move ${place.label} down`, title: 'Move down', disabled: busy || idx >= places.length - 1,
+            onClick: () => change({ type: 'move', label: place.label, dir: 1 }), children: h(Icon, { name: 'arrow-down', size: 11 }) }, 'd'),
+          jsx('button', { type: 'button', className: 'rm', 'aria-label': `Remove ${place.label}`, title: `Remove ${place.label}`, disabled: busy,
+            onClick: () => change({ type: 'remove', label: place.label }), children: '×' }, 'r'),
+        ] }, 'x'),
     ] }, place.you ? 'you' : `p-${place.label}`)
   }
 
@@ -238,7 +256,7 @@ export function ClockTool() {
             jsx('span', { className: 'mono', children: p.time }, 't'),
             jsx('span', { className: 'z', children: p.relative }, 'r')] }, `${p.zone}/${p.city}`))
         : h('span', { className: 'none' }, pick.note)) : null),
-    h('div', { className: 'panel cfull' }, places.map((p, i) => row(p, rows[i]))),
+    h('div', { className: 'panel cfull' }, places.map((p, i) => row(p, rows[i], i))),
     h('div', { className: 'scrub' },
       h('strong', null, shiftLabel(shift)),
       h('input', { type: 'range', min: -720, max: 720, step: 15, value: shift, 'aria-label': 'Move the time', 'aria-valuetext': shiftLabel(shift), onChange: e => setShift(Number(e.target.value)) }),

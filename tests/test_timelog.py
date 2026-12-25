@@ -334,3 +334,81 @@ def test_routes(tmp_path):
         assert api.timelog_get()[0] == 409
     finally:
         api.set_store_factory(None)
+
+
+def test_add_manual_entry_with_date_and_duration_or_times(tmp_path, tl):
+    """Manual add accepts a past date (e.g. yesterday) with minutes or HH:MM start/end."""
+    s = make_store(tmp_path)
+    # Today is Monday 2026-11-09 10:00; add 2h worked yesterday (Sunday 2026-11-08, previous ISO week)
+    out = tl.apply_op(s, {"op": "add", "fields": {"client": "Acme", "project": "Site", "note": "forgot",
+                                                  "date": "2026-11-08", "minutes": 120}}, "user", now=at(1))
+    e = out["entry"]
+    assert e["start"].startswith("2026-11-08T09:00:00") and e["end"].startswith("2026-11-08T11:00:00")
+    assert tl.week(s, now=at(1))["entries"] == []  # current week stays empty
+    prev = tl.week(s, day=dt.date(2026, 11, 8), now=at(1))
+    assert len(prev["entries"]) == 1 and prev["hours"] == 2.0 and prev["entries"][0]["note"] == "forgot"
+
+    # Date with HH:MM start and end
+    e2 = tl.apply_op(s, {"op": "add", "fields": {"client": "Acme", "date": "2026-11-08",
+                                                 "start": "14:00", "end": "16:30"}}, "user", now=at(1))["entry"]
+    assert e2["start"].startswith("2026-11-08T14:00:00") and e2["end"].startswith("2026-11-08T16:30:00")
+    assert tl.week(s, day=dt.date(2026, 11, 8), now=at(1))["hours"] == 4.5
+
+    # Date with start + minutes, and date with end + minutes
+    e3 = tl.apply_op(s, {"op": "add", "fields": {"client": "Acme", "date": "2026-11-07",
+                                                 "start": "10:15", "minutes": 90}}, "user", now=at(1))["entry"]
+    assert e3["start"].startswith("2026-11-07T10:15:00") and e3["end"].startswith("2026-11-07T11:45:00")
+    e4 = tl.apply_op(s, {"op": "add", "fields": {"client": "Acme", "date": "2026-11-07",
+                                                 "end": "17:00", "minutes": 120}}, "user", now=at(1))["entry"]
+    assert e4["start"].startswith("2026-11-07T15:00:00") and e4["end"].startswith("2026-11-07T17:00:00")
+
+    # Explicit today shortly after midnight does not slip into yesterday
+    early = dt.datetime(2026, 11, 9, 0, 30, tzinfo=BERLIN)
+    e5 = tl.apply_op(s, {"op": "add", "fields": {"client": "Acme", "date": "2026-11-09", "minutes": 120}},
+                     "user", now=early)["entry"]
+    assert e5["start"].startswith("2026-11-09T09:00:00") and e5["end"].startswith("2026-11-09T11:00:00")
+
+
+def test_edit_entry_date_times_duration_and_undo(tmp_path, tl):
+    """Editing an entry's date moves it across days/weeks while preserving wall times and undo."""
+    s = make_store(tmp_path)
+    eid = tl.apply_op(s, {"op": "add", "fields": {"client": "Acme", "project": "Site",
+                                                  "start": at(0).isoformat(), "end": at(2).isoformat()}},
+                      "user", now=at(3))["entry"]["id"]
+    # Move from Monday 2026-11-09 to Sunday 2026-11-08 (previous week)
+    moved = tl.apply_op(s, {"op": "edit", "entry_id": eid, "fields": {"date": "2026-11-08"}}, "user", now=at(3.5))["entry"]
+    assert moved["start"].startswith("2026-11-08T09:00:00") and moved["end"].startswith("2026-11-08T11:00:00")
+    assert tl.week(s, now=at(4))["entries"] == []
+    assert len(tl.week(s, day=dt.date(2026, 11, 8), now=at(4))["entries"]) == 1
+
+    # Edit date + HH:MM times, then duration via minutes
+    edited = tl.apply_op(s, {"op": "edit", "entry_id": eid,
+                             "fields": {"date": "2026-11-07", "start": "13:00", "end": "14:30",
+                                        "project": "App", "note": "adjusted"}}, "user", now=at(4))["entry"]
+    assert (edited["project"], edited["note"]) == ("App", "adjusted")
+    assert edited["start"].startswith("2026-11-07T13:00:00") and edited["end"].startswith("2026-11-07T14:30:00")
+
+    resized = tl.apply_op(s, {"op": "edit", "entry_id": eid, "fields": {"minutes": 120}}, "user", now=at(4.5))["entry"]
+    assert resized["start"].startswith("2026-11-07T13:00:00") and resized["end"].startswith("2026-11-07T15:00:00")
+
+    # Undo reverts back through each step
+    tl.apply_op(s, {"op": "undo"}, "user", now=at(5))
+    tl.apply_op(s, {"op": "undo"}, "user", now=at(5.1))
+    tl.apply_op(s, {"op": "undo"}, "user", now=at(5.2))
+    assert len(tl.week(s, now=at(6))["entries"]) == 1
+    assert tl.week(s, day=dt.date(2026, 11, 8), now=at(6))["entries"] == []
+
+
+def test_agent_tool_add_and_edit_with_date(tmp_path):
+    ctx = FakeCtx(tmp_path / "data")
+    load_plugin().register(ctx)
+    set_clock(at(2))
+    added = ctx.call("eselsbruecke_timelog", action="add", client="Acme", project="Site", note="yesterday work",
+                     date="2026-11-08", minutes=120)
+    assert added["ok"] and added["entry"]["start"].startswith("2026-11-08T")
+    assert ctx.call("eselsbruecke_timelog", action="week", date="2026-11-08")["hours"] == 2.0
+    eid = added["entry"]["id"]
+    edited = ctx.call("eselsbruecke_timelog", action="edit", entry_id=eid, date="2026-11-09", minutes=90, note="moved")
+    assert edited["ok"] and edited["entry"]["start"].startswith("2026-11-09T")
+    assert ctx.call("eselsbruecke_timelog", action="week", date="2026-11-09")["hours"] == 1.5
+    assert ctx.call("eselsbruecke_timelog", action="week", date="2026-11-08")["hours"] == 0
