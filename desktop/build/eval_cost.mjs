@@ -1,9 +1,11 @@
 // Evaluate desktop/plugin.js the way Desktop's loader does (its three allowed specifiers mapped to
 // modules), with stand-ins: every SDK and React export is a callable proxy, so module evaluation and
 // register() run without a renderer. Prints one JSON line: CPU ms of the import (process.cpuUsage,
-// user + system), whether register() ran, and the contributions it made. Run by build.mjs in a fresh
-// node process with --disallow-code-generation-from-strings (the renderer forbids eval as well).
+// user + system), whether register() ran, the contributions it made, and the size of the largest
+// function that ran (a vendored package is one big function). Run by build.mjs in a fresh node process
+// with --disallow-code-generation-from-strings (the renderer forbids eval as well).
 import fs from 'fs'
+import { Session } from 'inspector/promises'
 import path from 'path'
 import { pathToFileURL } from 'url'
 
@@ -35,6 +37,10 @@ fs.writeFileSync(empty, 'export default 1\n')
 await import(pathToFileURL(empty).href)
 for (const name of Object.values(specs)) await import(pathToFileURL(path.join(dir, `${name}.mjs`)).href)
 
+const profile = new Session()
+profile.connect()
+await profile.post('Profiler.enable')
+await profile.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false })
 const c0 = process.cpuUsage()
 const t0 = performance.now()
 const mod = await import(pathToFileURL(target).href)
@@ -57,6 +63,9 @@ try {
 } catch (error) {
   console.error(String(error && error.stack))
 }
+const { result } = await profile.post('Profiler.takePreciseCoverage')
+const [whole, ...functions] = result.find(r => r.url === pathToFileURL(target).href).functions
+const largestRun = Math.max(...functions.flatMap(f => f.ranges).filter(r => r.count).map(r => r.endOffset - r.startOffset))
 fs.rmSync(dir, { recursive: true, force: true })
-console.log(JSON.stringify({ cpuMs: +((c1.user + c1.system) / 1000).toFixed(1), wallMs: +wallMs.toFixed(1), registered, contributions }))
+console.log(JSON.stringify({ cpuMs: +((c1.user + c1.system) / 1000).toFixed(1), wallMs: +wallMs.toFixed(1), registered, contributions, largestRun, moduleBytes: whole.ranges[0].endOffset }))
 process.exit(0)

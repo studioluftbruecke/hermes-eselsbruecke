@@ -10,7 +10,7 @@ its arithmetic, conversions and formatting come out exact instead of guessed.
 
 ![The Eselsbrücke dashboard in Hermes Desktop: the world clock, today's pad, the pomodoro, the time-log timer and the tool tiles](docs/screenshot-1.png)
 
-Version 0.2.4. Needs Hermes 0.23 or later, and Hermes Desktop 0.23 or later for the Desktop half
+Version 0.2.5. Needs Hermes 0.23 or later, and Hermes Desktop 0.23 or later for the Desktop half
 (older Desktop builds read at most 512 KiB of a plugin file).
 
 Coming from 0.1: update the plugin where your Hermes backend runs and on the computer with Hermes
@@ -60,8 +60,8 @@ which side to update.
 | Tool | What you get | Your agent |
 | --- | --- | --- |
 | Today pad | Short notes for today. Unchecked lines roll to tomorrow. A line can be a to-do, a note, a reminder at a time, or a prompt for tomorrow (it waits under "Queued for today" with "Start this chat"). A line can become a kanban card. A line ending in `=` shows its result. Click a line to edit it | Sees the pad only when you attach it (`@pad:today`, `@pad:yesterday`, `@pad:2026-11-09`, `@pad:queued`); adds lines only when you ask, each with an undo |
-| Pomodoro | Work and break follow each other without a click (25/5 with a long break after four, 50/10, or your own); a countdown; a tip at each break; "what did you finish?" goes onto the pad as a done line | `eselsbruecke_timer` |
-| Time log | Billable timers per client and project, time added afterwards, entries edited in place, weekly totals and amounts with an hourly rate in each client's currency, CSV; every entry change is kept and can be undone (a client's rate is a setting and has no undo); a click made while Desktop cannot reach Hermes is synced later with its real time | `eselsbruecke_timelog` |
+| Pomodoro | Work and break follow each other without a click (25/5 with a long break after four, 50/10, or your own); a countdown; a tip at each break; "what did you finish?" goes onto the pad as a done line. With a client, its work time goes to the time log when you stop it or when it runs to its end, dated to the end of the last work phase | `eselsbruecke_timer` |
+| Time log | Billable timers per client and project, time added afterwards, entries edited in place, weekly totals and amounts with an hourly rate in each client's currency, CSV; every entry change is kept and can be undone (a client's rate is a setting and has no undo); a click made while Desktop cannot reach Hermes is synced later with its real time. One timer runs at a time: a start ends the one before | `eselsbruecke_timelog` |
 | Formatter | JSON and YAML through the same engine as the agent; Markdown, TypeScript, JavaScript, CSS and HTML through Prettier in Desktop; JSON to YAML and back | `eselsbruecke_format` (JSON, YAML) |
 | Colour picker | hex, rgb, hsl and oklch; WCAG contrast against a background; pick from the screen where Desktop allows it | `eselsbruecke_convert` |
 | Text diff | Two texts, line and word changes, a unified diff to copy | `eselsbruecke_text` |
@@ -72,13 +72,22 @@ which side to update.
 | UUID, password | UUID v4 and v7, passwords, passphrases (EFF short word list) | `eselsbruecke_generate` |
 | Cron explainer | A cron line in words, with the next runs in your zone | `eselsbruecke_convert` |
 | QR code | A QR code for any text or link; copy or download as SVG or PNG | none (Desktop only) |
-| Calculator | No page of its own: the engine behind the pad's `=` lines and your agent's exact arithmetic (percentages, units, durations times rates, dates), with its own switch | `eselsbruecke_calc` |
+| Calculator | No page of its own: the engine behind the pad's `=` lines and your agent's exact arithmetic (percentages, units, durations times rates, dates), with its own switch. `1,200` and `1.200 €` are refused as unclear: write `1200` or `1.2`. `1,200,000` is read as thousands. A number like `2.125` is a decimal, and the answer says so | `eselsbruecke_calc` |
 
 `eselsbruecke_toolbox` lets the agent list the tools, switch one on or off, add or remove a place
 on the world clock, pin a tool to the dashboard, preview and apply a change, or restore a version, when you ask it to; every save keeps a version. A switched-off tool
 is refused in a running chat at once and leaves the agent's tool list in the next chat. Every pad
 line and time-log entry the agent changes carries its name and can be undone in one step. Client
 names and rates have no undo.
+
+How the time log bills: an entry costs its exact time (to the second) times the hourly rate of the day it
+started, rounded once to a cent, half a cent up. A total adds those rounded amounts, so it equals the sum of
+the CSV lines. The CSV gives hours with up to six decimals (20 minutes is `0.333333`). A rate counts
+for entries that start on its day or later, until the client's next rate starts. An empty "from" means today on
+the clock of Hermes, which can still be yesterday for you when Hermes runs in another time zone. A client's
+first rate counts for every entry, and you can correct it with an empty "from" on the day you saved it. Saving
+a rate changes no other rate, except one that starts on the same day, which it replaces. The page lists all
+rates of a client, and "take out" removes one.
 
 When something goes wrong:
 
@@ -129,8 +138,8 @@ uses the server's clock (often UTC), and the settings page says so.
   `alerts_sent.jsonl` (the alert ledger: the newest 500 alerts sent, so none is sent twice),
   `tick_errors.jsonl` (the newest 20 alert-job errors), and `exports/` (CSV files the agent writes).
   Desktop keeps a few view choices, the last loaded world-clock list and the outbox (clicks waiting for Hermes) in its own plugin storage on your Mac.
-- **Scheduled jobs:** when "Alerts while Desktop is closed" is on (off by default), the plugin
-  creates one Hermes job, `eselsbruecke-alerts`, every minute and without a model, and writes one
+- **Scheduled jobs:** when "Alerts while Desktop is closed" is on (off by default, and only you can
+  switch it on; your agent can only switch it off), the plugin creates one Hermes job, `eselsbruecke-alerts`, every minute and without a model, and writes one
   small script, `<profile>/scripts/eselsbruecke_alerts.py`. The script prints only an alert that is
   due and stays silent while Desktop is open (Desktop sends a heartbeat); Hermes delivers what it
   prints to every home channel the profile has. Without a home channel the alert stays in the job's
@@ -146,7 +155,8 @@ uses the server's clock (often UTC), and the settings page says so.
   switch off before you disable or uninstall.
 - **Child processes:** the regex tester's agent tool runs Python's `re` in a short-lived child
   process of the same Python (`-I -S`, an empty working folder, a 2 s limit), so a pattern that never
-  finishes cannot hang Hermes. When a Desktop click sets up the alert job or makes a pad line into a
+  finishes cannot hang Hermes. The text diff (page and agent) runs the plugin's own `engines/diff.py` the
+  same way and is stopped after 20 s. When a Desktop click sets up the alert job or makes a pad line into a
   card, the plugin runs Hermes' own CLI for this profile (`hermes -p <profile> cron list --all`, `cron
   create`, `cron remove`, `kanban create --json`) as an argument list, without a shell. The `-p` keeps
   it on this profile after a `hermes profile use <other>`. The plugin's job is the one named
@@ -180,6 +190,9 @@ uses the server's clock (often UTC), and the settings page says so.
 - **Python packages:** none of its own. It uses what Hermes ships: `ruamel.yaml` (the YAML
   formatter, the alert job's config read), `croniter` (cron explanations) and `fastapi` (the routes).
 - **Credentials:** none.
+- **Passwords from your agent:** a password or passphrase that Hermes makes for you in a chat stays in the
+  saved chat, and your model provider sees it. For a real account use the "UUID, password" tool on the
+  page: it makes them on your computer and sends them nowhere.
 - **Telemetry:** none.
 
 ## Install and update
@@ -201,8 +214,9 @@ whose catalog does not list it yet, use the Git URL instead,
   Desktop half arrives switched off; switch it on there.
 - No Hermes on the Desktop computer: Capabilities → Plugins → Install from Git with the URL; to
   update, the same with Advanced → Force reinstall. Desktop's Update button updates the server only.
-- After an update on the server, Desktop chats and the plugin's routes keep the old code: in
-  Capabilities → Plugins, switch **Agent in <profile>** off and on, then start a new chat.
+- After an update on the server, switch **Agent in <profile>** off and on in Capabilities → Plugins, then
+  start a new chat. The page and new chats then run the new version. If the page still behaves as
+  before, restart Hermes once.
 - Same version in both places? Compare the Version column of `hermes plugins list` on the Desktop
   computer and `hermes -p <profile> plugins list` on the server, or run
   `git -C ~/.hermes/profiles/<profile>/plugins/eselsbruecke log -1 --oneline` on each

@@ -387,6 +387,13 @@ def _timelog_guard(fn):
     return _guard(wrapped)
 
 
+def _timelog_store() -> Store:
+    s = store()
+    toolbox.require_on(s, "timelog")
+    timer_service.settle(s)  # a pomodoro that ran out belongs in the log before anyone reads it
+    return s
+
+
 def _week_view(s, date: Optional[str]) -> dict:
     import datetime as dt
 
@@ -398,25 +405,28 @@ def _week_view(s, date: Optional[str]) -> dict:
 
 @_timelog_guard
 def timelog_get(date: Optional[str] = None) -> "tuple[int, dict]":
-    s = store()
-    toolbox.require_on(s, "timelog")
+    s = _timelog_store()
     return ok(_week_view(s, date))
 
 
 @_timelog_guard
 def timelog_post(body: Any) -> "tuple[int, dict]":
-    """A click: {op: start|stop|add|edit|delete|undo, ...}, or {op: client, name, rate}."""
+    """A click: {op: start|stop|add|edit|delete|undo, ...}, or a client's rate:
+    {op: client, name, rate, currency?, from?}, {op: client, name, remove: true, from?}."""
     from . import timelog
 
     if not isinstance(body, dict):
         return fail(400, "invalid", "send a JSON object with op")
-    s = store()
-    toolbox.require_on(s, "timelog")
+    s = _timelog_store()
     _need(body, "fields", dict)
     _need(body, "date", str)
     if body.get("op") == "client":
-        timelog.set_client(s, body.get("name"), body.get("rate"), body.get("currency") or "EUR")
-        return ok(_week_view(s, body.get("date")))
+        if body.get("remove") is True:
+            change = {"done": "removed", **timelog.remove_rate(s, body.get("name"), body.get("from"))}
+        else:
+            change = {"done": "saved", **timelog.set_client(s, body.get("name"), body.get("rate"),
+                                                             body.get("currency") or "EUR", start=body.get("from"))}
+        return ok({"rate_change": change, **_week_view(s, body.get("date"))})
     out = timelog.apply_op(s, body, "user", source=str(body.get("source") or "page")[:20])
     return ok({"result": {k: out.get(k) for k in ("applied", "duplicate", "op", "entry")}, **_week_view(s, body.get("date"))})
 
@@ -428,8 +438,7 @@ def timelog_ops(body: Any) -> "tuple[int, dict]":
 
     if not isinstance(body, dict) or not isinstance(body.get("ops"), list):
         return fail(400, "invalid", "send {ops: [...]}")
-    s = store()
-    toolbox.require_on(s, "timelog")
+    s = _timelog_store()
     results = []
     for op in body["ops"]:  # one malformed op is refused alone; the rest still replay in order
         if isinstance(op, dict) and op.get("fields") is not None and not isinstance(op["fields"], dict):
@@ -443,8 +452,7 @@ def timelog_ops(body: Any) -> "tuple[int, dict]":
 def timelog_export(date: Optional[str] = None) -> "tuple[int, dict]":
     from . import timelog
 
-    s = store()
-    toolbox.require_on(s, "timelog")
+    s = _timelog_store()
     view = _week_view(s, date)["week"]
     return ok({"filename": f"timelog-{view['from']}.csv", "csv": timelog.to_csv(view), "rows": len(view["entries"])})
 

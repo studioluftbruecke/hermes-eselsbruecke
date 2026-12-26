@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from .. import clock, timelog
+from .. import clock, timelog, timer_service
 
 SCHEMA = {
     "name": "eselsbruecke_timelog",
@@ -14,9 +14,9 @@ SCHEMA = {
         "add {client, project?, note?, date? (YYYY-MM-DD), start and end (ISO or HH:MM with date) or minutes}; "
         "edit {entry_id, fields: {client, project, note, date, start, end, minutes, billable}}; delete {entry_id}; "
         "undo reverts your newest change (undoing a start also "
-        "restarts the timer it stopped, unless another timer runs now; `restarted` lists it, `note` says why "
-        "not); week {date?} lists "
-        "entries and totals per client and project (with amount and currency when the client has a rate); export {date?} "
+        "restarts the timer it stopped (`restarted`), or gives it the time until the next timer started (`note`); "
+        "an undo that would start a second timer is refused); week {date?} lists "
+        "entries and totals per client and project (with amount and currency when the client has a rate; an entry has the rate of its day); export {date?} "
         "writes that week as CSV into the plugin's data folder and returns the path; clients lists clients and "
         "rates. If edits answer agent_timelog_edits, the user turned agent edits off: say so."
     ),
@@ -44,6 +44,7 @@ def _brief(view: dict) -> dict:
 
 def handle(action: str, args: dict, env) -> dict:
     store = env.store
+    timer_service.settle(store)  # a pomodoro that ran out belongs in the log before anyone reads it
     week_starts = str(env.get_setting("week_starts", "monday") or "monday")
     try:
         if action in ("edit", "delete") and str(env.get_setting("agent_timelog_edits", "allow")) == "never":

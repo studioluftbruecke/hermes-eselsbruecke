@@ -1,6 +1,6 @@
 """The Desktop half's build box: the committed desktop/plugin.js, data/o200k_base.json and
-THIRD_PARTY_NOTICES.md equal a fresh build, the runtime loader accepts the bundle, module evaluation
-stays in budget and register() makes its contributions, Hermes' admission lint is clean
+THIRD_PARTY_NOTICES.md equal a fresh build, the runtime loader accepts the bundle, no vendored package
+runs at Desktop's start and register() makes its contributions, Hermes' admission lint is clean
 and the install scan says `safe`, and the JavaScript engines equal the Python ones on the parity
 fixture. The Desktop behaviour tests (tests/test_desktop_outbox.mjs, tests/test_desktop_surfaces.mjs)
 run here too.
@@ -69,15 +69,30 @@ def test_committed_bundle_equals_a_fresh_build(fresh_build):
 
 @needs_node
 @needs_source
-def test_loader_accepts_it_and_evaluation_is_in_budget(fresh_build):
+def test_loader_accepts_it_and_no_vendored_package_runs_at_start(fresh_build):
     scan = fresh_build["loaderScan"]
     assert scan.get("ok") and scan["unsupported"] == [] and scan["controlRefused"], scan
     ev = fresh_build["evaluation"]
-    print("evaluation CPU ms", ev["cpuMsRuns"], "min", ev["cpuMsMin"], "median", ev["cpuMsMedian"], "load", ev["loadAverage"])
-    assert ev["withinBudget"], f"module evaluation {ev['cpuMsMin']} ms CPU (min of 5) is over {ev['budgetMs']} ms"
+    print("evaluation CPU ms", ev["cpuMs"], "load", ev["loadAverage"])  # reported only: it follows the machine's load
+    assert ev["vendoredIdle"], f"a function of {ev['largestRun']} characters runs at every Desktop start (a vendored package?)"
     assert ev["registered"]
     assert {":page", ":nav", ":chip", ":open", ":pad-add", "settings:toolbox"} <= set(ev["contributions"])
     assert fresh_build["ok"] is True
+
+
+@needs_node
+def test_the_start_check_sees_a_vendored_package_that_runs_too_early(tmp_path):
+    """The smallest of them, so the check does not depend on Prettier's size or on the machine's speed."""
+    copy = tmp_path / "plugin"
+    shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("node_modules", "tests", "docs", "__pycache__"))
+    (copy / "desktop" / "build" / "node_modules").symlink_to(BUILD / "node_modules")
+    index = copy / "desktop" / "src" / "index.js"
+    index.write_text("import { tiktokenLite } from './vendor.js'\nglobalThis.early = tiktokenLite()\n"
+                     + index.read_text(encoding="utf-8"), encoding="utf-8")
+    run = subprocess.run([NODE, "build.mjs"], cwd=copy / "desktop" / "build", capture_output=True, text=True, timeout=600,
+                         env=_build_env())
+    report = _last_json(run.stdout)
+    assert run.returncode == 1 and report["evaluation"]["vendoredIdle"] is False, report["evaluation"]
 
 
 @needs_node

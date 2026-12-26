@@ -83,7 +83,8 @@ export async function timerAction(body) {
   } else {
     $timer.set(sent.result.timer || null)
     $tip.set(sent.result.tip || null)
-    if (sent.result.ended && sent.result.timelog) refreshRunning()
+    if (sent.result.note) alertBoth('Eselsbrücke', sent.result.note, 'warning')
+    if (sent.result.timelog) refreshRunning()
   }
   return sent
 }

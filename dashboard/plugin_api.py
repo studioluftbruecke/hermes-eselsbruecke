@@ -36,6 +36,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -43,15 +44,14 @@ from fastapi import APIRouter, Body, Query
 from fastapi.responses import FileResponse, JSONResponse
 
 PLUGIN = "eselsbruecke"
-_PACKAGE = "hermes_eselsbruecke_dashboard"
+# A new name per import: Hermes imports this file again after an update, and a fixed name would find the old
+# package in sys.modules. The old import keeps its own, so its running requests finish on their own code.
+_PACKAGE = f"hermes_eselsbruecke_dashboard_{uuid.uuid4().hex[:8]}"
 
 router = APIRouter()
 
 
-def _plugin():
-    module = sys.modules.get(_PACKAGE)
-    if module is not None:
-        return module
+def _load_api():
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(_PACKAGE, root / "__init__.py",
                                                   submodule_search_locations=[str(root)])
@@ -60,16 +60,12 @@ def _plugin():
     module = importlib.util.module_from_spec(spec)
     sys.modules[_PACKAGE] = module
     spec.loader.exec_module(module)
-    return module
+    return importlib.import_module(f"{_PACKAGE}.api")
 
 
-def _mod(name: str):
-    _plugin()
-    return importlib.import_module(f"{_PACKAGE}.{name}")
-
-
-def _api():
-    return _mod("api")
+# At import, not at the first request: an update that does not load fails here, and Hermes then keeps the
+# routes it has.
+api = _load_api()
 
 
 def _reply(result: "tuple[int, dict]") -> JSONResponse:
@@ -81,97 +77,97 @@ def _reply(result: "tuple[int, dict]") -> JSONResponse:
 
 @router.get("/health")
 def health() -> JSONResponse:
-    return _reply(_api().health())
+    return _reply(api.health())
 
 
 @router.get("/toolbox")
 def toolbox_get() -> JSONResponse:
-    return _reply(_api().toolbox_get())
+    return _reply(api.toolbox_get())
 
 
 @router.post("/toolbox")
 def toolbox_post(body: Any = Body(None)) -> JSONResponse:
-    return _reply(_api().toolbox_post(body))
+    return _reply(api.toolbox_post(body))
 
 
 @router.get("/toolbox/versions")
 def toolbox_versions() -> JSONResponse:
-    return _reply(_api().toolbox_versions())
+    return _reply(api.toolbox_versions())
 
 
 @router.post("/run/{engine}")
 def run_engine(engine: str, body: Any = Body(None)) -> JSONResponse:
-    return _reply(_api().run_engine(engine, body))
+    return _reply(api.run_engine(engine, body))
 
 
 @router.get("/pad")
 def pad_get(date: Optional[str] = Query(None)) -> JSONResponse:
-    return _reply(_api().pad_get(date))
+    return _reply(api.pad_get(date))
 
 
 @router.get("/pad/markdown")
 def pad_markdown(date: Optional[str] = Query(None)) -> JSONResponse:
-    return _reply(_api().pad_markdown(date))
+    return _reply(api.pad_markdown(date))
 
 
 @router.post("/pad/lines")
 def pad_lines(body: Any = Body(None)) -> JSONResponse:
-    return _reply(_api().pad_lines(body))
+    return _reply(api.pad_lines(body))
 
 
 @router.get("/timer")
 def timer_get() -> JSONResponse:
-    return _reply(_api().timer_get())
+    return _reply(api.timer_get())
 
 
 @router.post("/timer")
 def timer_post(body: Any = Body(None)) -> JSONResponse:
-    return _reply(_api().timer_post(body))
+    return _reply(api.timer_post(body))
 
 
 @router.post("/presence")
 def presence() -> JSONResponse:
-    return _reply(_api().presence())
+    return _reply(api.presence())
 
 
 @router.get("/alerts")
 def alerts_get() -> JSONResponse:
-    return _reply(_api().alerts_get())
+    return _reply(api.alerts_get())
 
 
 @router.post("/alerts/reconcile")
 def alerts_reconcile() -> JSONResponse:
-    return _reply(_api().alerts_reconcile())
+    return _reply(api.alerts_reconcile())
 
 
 @router.get("/tips")
 def tips_get() -> JSONResponse:
-    return _reply(_api().tips_get())
+    return _reply(api.tips_get())
 
 
 @router.get("/timelog")
 def timelog_get(date: Optional[str] = Query(None)) -> JSONResponse:
-    return _reply(_api().timelog_get(date))
+    return _reply(api.timelog_get(date))
 
 
 @router.post("/timelog")
 def timelog_post(body: Any = Body(None)) -> JSONResponse:
-    return _reply(_api().timelog_post(body))
+    return _reply(api.timelog_post(body))
 
 
 @router.post("/timelog/ops")
 def timelog_ops(body: Any = Body(None)) -> JSONResponse:
-    return _reply(_api().timelog_ops(body))
+    return _reply(api.timelog_ops(body))
 
 
 @router.get("/timelog/export")
 def timelog_export(date: Optional[str] = Query(None)) -> JSONResponse:
-    return _reply(_api().timelog_export(date))
+    return _reply(api.timelog_export(date))
 
 
 @router.get("/data/o200k")
 def data_o200k():
-    status, body = _api().ranks_path()
+    status, body = api.ranks_path()
     if status != 200:
         return JSONResponse(body, status_code=status)
     return FileResponse(body, media_type="application/json", headers={"Cache-Control": "private, max-age=86400"})

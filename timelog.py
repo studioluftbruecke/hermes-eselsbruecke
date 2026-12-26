@@ -4,11 +4,20 @@
         {"op_id", "op": start|stop|add|edit|delete|undo, "entry_id", "at", "by": user|agent,
          "source": chip|page|palette|agent|pomodoro|outbox, "fields"?: {client, project, note, start, end,
          billable}, "undoes"?}
-    clients.json  {"clients": [{"name", "rate"?, "currency"?}]}   (a rate without a currency is in EUR)
+    clients.json  {"clients": [{"name", "rate"?, "currency"?, "rates"?}]}   (a rate without a currency is in EUR)
+        rates: [{"from": YYYY-MM-DD or null (always), "rate": number or null, "currency", "set"?: day it was saved}]
+        in date order; `rate` and `currency` repeat the last one. Without `rates`, `rate` counts for every entry.
+
+An entry is priced with the rate of the day it started: exact seconds times the rate, rounded once to a cent.
 
 An entry is the fold of its ops in time order; an `undo` op reverts one named op (the agent's undo
 defaults to its own newest op, a click to the newest op). An `op_id` already stored is acknowledged
-and not written again, so an op replayed from the Desktop outbox lands once with its click time
+and not written again, so an op replayed from the Desktop outbox lands once with its click time.
+
+One timer runs at a time. A start stops the running entry with a `stop` op of its own (`caused_by` names the
+start, and undoing the start undoes it), and of several stops the earliest counts. A click that arrives
+late is placed where it would have been online: a late start ends the entry that ran then, and itself ends
+where the next timer started.
 Every write is one appended, fsynced line; a truncated last line is skipped and counted.
 """
 from __future__ import annotations
@@ -36,6 +45,7 @@ OPS = ("start", "stop", "add", "edit", "delete", "undo")
 OUTBOX_OPS = ("start", "stop", "add")
 FIELDS = ("client", "project", "note", "start", "end", "billable")
 LONG_RUNNING_H = 10
+CLOCK_SKEW = dt.timedelta(minutes=2)  # between the computer's clock and the server's
 MAX_ID = 64
 MAX_RATE = 1e9
 MAX_MINUTES = 365 * 24 * 60
@@ -284,6 +294,14 @@ def _snapshot(store: Store) -> tuple[dict, dict, int]:
         return dict(log.entries), dict(log.starts), log.bad_at + sum(f[2] for f in log.files.values())
 
 
+def stored_op(store: Store, op_id: str) -> Optional[dict]:
+    """The op with this id, undone or not, or None."""
+    with _live(store) as log:
+        if op_id not in log.op_entry:
+            return None
+        return next((dict(o) for *_key, o in log.by_entry.get(log.op_entry[op_id], ()) if o.get("op_id") == op_id), None)
+
+
 def _undone(ops: list[dict]) -> set:
     """Op ids an undo reverted: the named op plus the ops it caused (a start's auto-stops)."""
     out: set = set()
@@ -299,10 +317,13 @@ def fold(ops: list[dict], undone: Optional[set] = None) -> dict[str, dict]:
     """Entries from ops in time order; `undone` names reverted op_ids (default: the undos in `ops`)."""
     undone = _undone(ops) if undone is None else undone
     entries: dict[str, dict] = {}
+    stopped: set = set()  # entries whose end is a stop's: of several stops the earliest end counts
     for o in ops:
         if o.get("op_id") in undone or o.get("op") == "undo":
             continue
         eid, kind, f = o.get("entry_id"), o.get("op"), o.get("fields") or {}
+        if kind in ("start", "add", "edit") and (kind != "edit" or "end" in f):
+            stopped.discard(eid)
         if kind in ("start", "add"):
             entries[eid] = {"id": eid, "client": f.get("client") or "", "project": f.get("project") or "",
                             "note": f.get("note") or "", "start": f.get("start") or o.get("at"),
@@ -311,7 +332,10 @@ def fold(ops: list[dict], undone: Optional[set] = None) -> dict[str, dict]:
         elif eid in entries:
             e = entries[eid]
             if kind == "stop":
-                e["end"] = f.get("end") or o.get("at")
+                end = f.get("end") or o.get("at")
+                if not e["end"] or (eid in stopped and _earlier(end, e["end"])):
+                    e["end"] = end
+                    stopped.add(eid)
             elif kind == "edit":
                 for k in FIELDS:
                     if k in f:
@@ -321,10 +345,138 @@ def fold(ops: list[dict], undone: Optional[set] = None) -> dict[str, dict]:
     return entries
 
 
-def _hours(e: dict, now: dt.datetime) -> float:
-    start = _parse(e["start"])
+def _earlier(a: Any, b: Any) -> bool:
+    try:
+        return _parse(a) < _parse(b)
+    except TimelogError:
+        return False
+
+
+def _runs(e: Optional[dict]) -> bool:
+    return bool(e and not e["end"] and not e["deleted"])
+
+
+def _names(entries: list[dict]) -> str:
+    return ", ".join(sorted({e.get("client") or e["id"] for e in entries}))
+
+
+def _life(log: _Log, eid: str, undone: Optional[set] = None) -> tuple[bool, dt.datetime, Optional[dict]]:
+    """Whether the entry ever ran as a timer, when it last began to run, and the op that ended it."""
+    undone = log.undone if undone is None else undone
+    timer, opened, ended = False, dt.datetime.min.replace(tzinfo=dt.timezone.utc), None
+    for *_key, o in log.by_entry.get(eid, ()):
+        kind, f = o.get("op"), o.get("fields") or {}
+        if o.get("op_id") in undone or kind not in ("start", "add", "stop", "edit"):
+            continue
+        if kind == "start" or (kind == "edit" and "end" in f and not f["end"]):
+            timer, opened, ended = True, _parse(o["at"]), None
+        elif kind == "add" or (kind == "edit" and "end" in f) or (kind == "stop" and ended is None):
+            ended = o
+    return timer, opened, ended
+
+
+def _ran_past(log: _Log, e: dict, moment: float, undone: Optional[set] = None) -> bool:
+    """Whether the entry is a timer that ran at `moment` and nothing but a stop has ended it since. An end that
+    somebody typed is theirs and stays."""
+    if e["deleted"] or _seconds(e["start"]) > moment or (e["end"] and _seconds(e["end"]) <= moment):
+        return False
+    timer, _opened, ended = _life(log, e["id"], undone)
+    return timer and (ended is None or ended.get("op") == "stop")
+
+
+def _seconds(when: str) -> float:
+    return _parse(when).timestamp()
+
+
+def _stop_at(log: _Log, e: dict, at: dt.datetime, undone: Optional[set] = None) -> dict:
+    """`at` and `fields` of a stop: never before the entry's start, and never sorted before what it ends."""
+    end = max(at, _parse(e["start"]))
+    return {"at": _iso(max(at, _life(log, e["id"], undone)[1])), "fields": {"end": _iso(end)}}
+
+
+_AFTER_ALL = (math.inf,)  # sorts behind the ops of the same second
+
+
+def _next_timer(log: _Log, entries: dict, undone: set, now: dt.datetime, moment: float,
+                key: tuple = _AFTER_ALL) -> Optional[tuple[dict, dict]]:
+    """The first timer in `entries` that started after `moment`, and the op that started it. `key` orders two
+    starts of the same second; an entry somebody dated into the future is no start yet."""
+    found = None
+    for eid, e in entries.items():
+        if e["deleted"] or not moment <= _seconds(e["start"]) <= (now + CLOCK_SKEW).timestamp():
+            continue
+        for *op_key, o in log.by_entry.get(eid, ()):
+            if o.get("op") == "start" and o.get("op_id") not in undone:
+                order = (_seconds(e["start"]), tuple(op_key))
+                if order > (moment, key) and (found is None or order < found[0]):
+                    found = (order, e, o)
+    return found and found[1:]
+
+
+def _started(log: _Log, eid: str, undone: set) -> tuple:
+    return next((tuple(key) for *key, o in log.by_entry.get(eid, ()) if o.get("op") == "start" and o.get("op_id") not in undone), ())
+
+
+def _undo_plan(log: _Log, victim: dict, caused: list[dict], now: dt.datetime) -> tuple[list[dict], list[dict], list[tuple]]:
+    """What undoing `victim` does to the other timers, so that no minute gets two of them: which of the stops it
+    caused are undone with it, the entries that stay stopped, and the entries that now end where the next timer
+    started, as (entry, that timer, its start op). Refused when the undo would start a second timer or bring back
+    an entry over a time that another timer has."""
+    eid, undone = victim.get("entry_id"), log.undone | {victim["op_id"]}
+    entries = dict(log.entries)
+
+    def without(entry_id: str, *op_id: str) -> Optional[dict]:
+        return fold([k[3] for k in log.by_entry.get(entry_id, ())], undone.union(op_id)).get(entry_id)
+
+    def until_next(e: Optional[dict], *op_id: str) -> Optional[tuple]:
+        if not e:
+            return None
+        gone = undone.union(op_id)
+        nxt = _next_timer(log, entries, gone, now, _seconds(e["start"]), _started(log, e["id"], gone))
+        return (e, *nxt) if nxt and _ran_past(log, e, _seconds(nxt[0]["start"]), gone) else None
+
+    def covering(e: Optional[dict], current: Optional[dict]) -> list[dict]:
+        """Timers that ran at the moment `e` started, unless it shares time with one already (older versions)."""
+        if not e or e["deleted"] or (current and not current["deleted"] and current["end"] != current["start"]
+                                     and current["start"] == e["start"]):
+            return []
+        return [z for z in entries.values() if z["id"] != e["id"] and _ran_past(log, z, _seconds(e["start"]))]
+
+    before, again = entries.pop(eid, None), without(eid)
+    if again:
+        entries[eid] = again
+    running = [e for e in entries.values() if _runs(e) and e["id"] != eid]
+    if _runs(again) and not _runs(before) and running:
+        raise TimelogError("running", f"{_names(running)} is running now, and this undo would start a second timer. "
+                                      "Stop it first, then undo.")
+    over = covering(again, before) if again and _life(log, eid, undone)[0] else []
+    if over:
+        raise TimelogError("running", f"{_names(over)} ran at {_parse(again['start']):%H:%M}, and this undo would count that "
+                                      "time twice. Change one of the two entries first, then undo.")
+    cut = [c for c in [until_next(again)] if c]
+    kept, left = [], []
+    for o in sorted(caused, key=lambda o: log.starts.get(o.get("entry_id"), 0), reverse=True):
+        current, again = log.entries.get(o.get("entry_id")), without(o.get("entry_id"), o["op_id"])
+        nxt = until_next(again, o["op_id"])
+        if covering(again, current) or (nxt and current and current["end"]
+                                        and _seconds(current["end"]) > _seconds(nxt[1]["start"])):
+            left.append(again)  # its time belongs to another timer by now, or two ran at once in an older version
+            continue
+        kept.append(o)
+        if nxt:
+            cut.append(nxt)
+        elif again:
+            entries[again["id"]] = again
+    return kept, left, cut
+
+
+def _worked(e: dict, now: dt.datetime) -> dt.timedelta:
     end = _parse(e["end"]) if e.get("end") else now
-    return max(0.0, (end - start).total_seconds() / 3600)
+    return max(dt.timedelta(0), end - _parse(e["start"]))
+
+
+def _hours(worked: dt.timedelta) -> float:
+    return round(worked.total_seconds() / 3600, 4)
 
 
 def _append(store: Store, op: dict) -> dict:
@@ -352,6 +504,21 @@ def _validate_fields(fields: dict, partial: bool) -> dict:
     return out
 
 
+def _dated_back(entries: dict, other: dict, begin: dt.datetime, now: dt.datetime) -> str:
+    """Why a start at `begin` is refused, since `other` began after it, and what to do without billing time twice."""
+    def shown(value: Any) -> str:
+        t = _parse(value).astimezone(now.tzinfo)
+        return f"{t:%H:%M}" if t.date() == now.date() else f"{t:%Y-%m-%d %H:%M}"
+    until = _parse(other["start"])
+    took = f"from {shown(other['start'])} to {shown(other['end'])}" if other["end"] else f"since {shown(other['start'])}"
+    gap = f"{shown(_iso(begin))} to {shown(other['start'])}"
+    has = sorted({e.get("client") or "an entry without a client" for e in entries.values() if not e["deleted"]
+                  and _parse(e["start"]) < until and (not e["end"] or _parse(e["end"]) > begin)})
+    return (f"Nothing was started: {other.get('client') or 'another timer'} has the time {took}. Start the timer now. "
+            + (f"{', '.join(has)} already has time between {gap}: ask the user who gets it and change that entry first, "
+               "or it is billed twice." if has else f"Then add {gap} as an entry of its own."))
+
+
 def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optional[dt.datetime] = None) -> dict:
     """One op from a click, the agent or the outbox. Returns {"applied", "duplicate"?, "op", "entry"}."""
     now = now or clock.now()
@@ -360,7 +527,7 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
         raise TimelogError("invalid", f"op must be one of {', '.join(OPS)}")
     op_id = str(body.get("op_id") or ("s-" + secrets.token_hex(6)))[:MAX_ID]
     at = _parse(body["at"]) if body.get("at") else now
-    if at > now + dt.timedelta(minutes=2):
+    if at > now + CLOCK_SKEW:
         raise TimelogError("invalid", "at lies in the future")
     with store.lock(), _live(store) as log:
         entry_id = _id(body, "entry_id", log.by_entry)
@@ -371,26 +538,45 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
         op: dict = {"op_id": op_id, "op": kind, "at": _iso(at), "by": by, "source": source}
         extra: list[dict] = []  # ops this op causes (a start's auto-stops)
         caused: list[dict] = []  # for an undo: the ops its target caused, reverted with it
-        note: Optional[str] = None  # for an undo: why nothing was restarted
+        left: list[dict] = []  # for an undo: entries its target stopped that stay stopped
+        cut: list[tuple] = []  # for an undo: entries that get time back, up to the next timer
         if kind == "start":
             if entry_id is not None and entry_id in log.by_entry:  # a start makes a new entry, never replaces one
                 raise TimelogError("entry_exists", f"entry {entry_id!r} exists already; a start makes a new entry "
                                                    "(change an entry with edit)")
             fields = _validate_fields({**(body.get("fields") or {}), "start": (body.get("fields") or {}).get("start") or _iso(at)}, False)
-            for e in entries.values():  # starting a timer stops the running one at the same moment
-                if not e["end"] and not e["deleted"]:
-                    extra.append({"op_id": f"{op_id}:stop-{e['id']}", "op": "stop", "entry_id": e["id"],
-                                  "at": _iso(at), "by": by, "source": source, "caused_by": op_id})
+            begin = _parse(fields["start"])  # `at`, unless the start is dated back
+            if begin > now + CLOCK_SKEW:
+                raise TimelogError("invalid", "a timer cannot start in the future")
+            following = _next_timer(log, entries, log.undone, now, begin.timestamp())
+            if now - begin <= CLOCK_SKEW:  # a click of this moment: what it meets was started by a clock that is ahead
+                while following and following[0]["end"] and _parse(following[0]["end"]) <= now + CLOCK_SKEW:
+                    begin = max(begin, _parse(following[0]["end"]))
+                    following = _next_timer(log, entries, log.undone, now, begin.timestamp())
+                following, fields["start"] = None, _iso(begin)
+            if following and now - at <= CLOCK_SKEW and begin < at.replace(microsecond=0):
+                # dated back, not a late click: whoever asks now wants a timer that runs
+                raise TimelogError("overlaps", _dated_back(entries, following[0], begin, now))
             op["entry_id"] = entry_id or "e" + secrets.token_hex(5)
             op["fields"] = fields
+            for e in entries.values():  # starting a timer stops the one that ran then
+                if (_runs(e) and not following) or _ran_past(log, e, begin.timestamp()):
+                    extra.append({"op_id": f"{op_id}:stop-{e['id']}", "op": "stop", "entry_id": e["id"], "by": by,
+                                  "source": source, "caused_by": op_id, **_stop_at(log, e, begin)})
+            if following:  # the click arrives late
+                then = _parse(following[0]["start"])
+                extra.append({"op_id": f"{op_id}:stop-{op['entry_id']}", "op": "stop", "entry_id": op["entry_id"],
+                              "at": _iso(max(then, at + dt.timedelta(seconds=1))),  # sorts behind this start
+                              "by": by, "source": source, "caused_by": following[1].get("op_id"), "fields": {"end": _iso(then)}})
         elif kind == "stop":
-            eid = entry_id or next((e["id"] for e in entries.values() if not e["end"] and not e["deleted"]), None)
+            eid = entry_id or next((e["id"] for e in entries.values() if _runs(e)), None)
             if not eid or eid not in entries or entries[eid]["deleted"]:
                 raise TimelogError("not_running", "no time-log timer is running")
-            if entries[eid]["end"]:
-                raise TimelogError("not_running", "that entry is already stopped")
+            e = entries[eid]
+            if e["end"] and not _ran_past(log, e, at.timestamp()):
+                raise TimelogError("not_running", f"that entry already ended at {_parse(e['end']):%H:%M}")
             op["entry_id"] = eid
-            op["fields"] = {"end": _iso(at)}
+            op.update(_stop_at(log, e, at))
         elif kind == "add":
             if not isinstance(body.get("fields") or {}, dict):
                 raise TimelogError("invalid", "fields must be an object")
@@ -434,7 +620,8 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
             fields = _validate_fields(f, False)
             if not fields.get("start") or not fields.get("end"):
                 raise TimelogError("invalid", "add needs start and end (or minutes)")
-            op["entry_id"] = "e" + secrets.token_hex(5)
+            named = source == "pomodoro" and entry_id is not None and entry_id not in log.by_entry
+            op["entry_id"] = entry_id if named else "e" + secrets.token_hex(5)
             op["fields"] = fields
         elif kind in ("edit", "delete"):
             eid = entry_id
@@ -492,11 +679,15 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
                 merged = {**existing, **fields}
                 if merged.get("end") and _parse(merged["end"]) < _parse(merged["start"]):
                     raise TimelogError("invalid", "end lies before start")
-                others = [e for e in entries.values() if not e["end"] and not e["deleted"] and e["id"] != eid]
+                others = [e for e in entries.values() if _runs(e) and e["id"] != eid]
                 if not merged.get("end") and others:  # clearing end reopens the entry: one timer at a time
-                    names = ", ".join(sorted({e.get("client") or e["id"] for e in others}))
-                    raise TimelogError("running", f"{names} is running now; stop it before reopening this entry "
+                    raise TimelogError("running", f"{_names(others)} is running now; stop it before reopening this entry "
                                                   "(only one timer runs at a time)")
+                nxt = None if merged.get("end") else _next_timer(log, entries, log.undone, now, _seconds(merged["start"]),
+                                                                 _started(log, eid, log.undone))
+                if nxt:
+                    raise TimelogError("running", f"{_names([nxt[0]])} started at {_parse(nxt[0]['start']):%H:%M}, so this entry cannot "
+                                                  "run on. Give it an end instead.")
                 op["fields"] = fields
         elif kind == "undo":
             target = undoes
@@ -514,16 +705,12 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
             op["undoes"] = victim["op_id"]
             op["entry_id"] = victim.get("entry_id")
             op["reverted"] = copy.deepcopy({k: victim.get(k) for k in ("op", "fields", "at", "by")})
-            caused = [o for o in ops if o.get("caused_by") == victim["op_id"]]
-            # restart what the target stopped only while no other timer runs now: a newer start
-            # the undo does not revert would otherwise leave two timers running
-            others = [e for e in entries.values() if not e["end"] and not e["deleted"]
-                      and e["id"] != victim.get("entry_id")]
-            if caused and others:
-                names = ", ".join(sorted({e.get("client") or e["id"] for e in others}))
-                note = (f"nothing restarted: {names} is running now, so the timer this start had stopped "
-                        "stays stopped (only one timer runs at a time)")
-                caused = []
+            caused, left, cut = _undo_plan(log, victim, [o for o in ops if o.get("caused_by") == victim["op_id"]
+                                                         and o.get("op_id") not in undone], now)
+            gone = undone | {victim["op_id"], *(o["op_id"] for o in caused)}
+            for e, nxt, start in cut:
+                extra.append({"op_id": f"{op_id}:stop-{e['id']}", "op": "stop", "entry_id": e["id"], "by": by, "source": source,
+                              "caused_by": start.get("op_id"), **_stop_at(log, e, _parse(nxt["start"]), gone)})
             if caused:
                 op["also_undoes"] = [o["op_id"] for o in caused]
         for e in extra:
@@ -534,18 +721,21 @@ def apply_op(store: Store, body: dict, by: str, source: str = "page", now: Optio
         after = log.entries
     entry = after.get(op.get("entry_id"))
     out = {"applied": True, "op": op, "entry": dict(entry) if entry else None}
-    if caused:  # the entries a start had stopped run again
-        out["restarted"] = [dict(after[o["entry_id"]]) for o in caused if o.get("entry_id") in after]
-    if note:
-        out["restarted"] = []
-        out["note"] = note
+    restarted = [after[o["entry_id"]] for o in caused if _runs(after.get(o.get("entry_id")))]
+    if restarted or left or cut:  # the entry a start had stopped runs again
+        out["restarted"] = [dict(e) for e in restarted]
+    notes = [f"{_names([e])} now ends at {_parse(nxt['start']):%H:%M}, when {_names([nxt])} started" for e, nxt, _start in cut]
+    if left:
+        notes.append(f"{_names(left)} stays stopped, because another timer has the time after it")
+    if notes:
+        out["note"] = "; ".join(notes) + " (only one timer runs at a time)"
     return out
 
 
 def _row(e: dict, now: dt.datetime) -> dict:
     """A copy of a folded entry with its hours and running flags."""
     row = dict(e)
-    row["hours"] = round(_hours(e, now), 4)
+    row["hours"] = _hours(_worked(e, now))
     row["running"] = not e["end"]
     row["long_running"] = row["running"] and row["hours"] >= LONG_RUNNING_H
     return row
@@ -567,22 +757,73 @@ def week_range(day: dt.date, week_starts: str = "monday") -> tuple[dt.date, dt.d
 RATE_IGNORED = "the stored rate is not a usable amount and is ignored; set the rate again"
 
 
+def _rates(row: dict) -> list[dict]:
+    """The client's rates in date order; the first has no `from` when it counts for every earlier entry."""
+    if row.get("rates"):
+        return row["rates"]
+    return [] if row.get("rate") is None else [{"from": None, "rate": row["rate"], "currency": row.get("currency") or "EUR"}]
+
+
+def _usable_rates(rates: Any) -> bool:
+    try:
+        days = [r["from"] and dt.date.fromisoformat(r["from"]).isoformat() for r in rates]
+        return (isinstance(rates, list) and days == [r["from"] for r in rates]
+                and all(days[1:]) and [d or "" for d in days] == sorted({d or "" for d in days})
+                and all((r["rate"] is None or _usable_rate(r["rate"])) and isinstance(r["currency"], str) for r in rates))
+    except (TypeError, KeyError, ValueError):
+        return False
+
+
+def _rate_on(rates: list[dict], day: dt.date) -> tuple[Optional[float], Optional[str]]:
+    at = next((r for r in reversed(rates) if (r["from"] or "") <= day.isoformat()), None)
+    return (at["rate"], at["currency"]) if at and at["rate"] is not None else (None, None)
+
+
 def clients(store: Store) -> list[dict]:
-    """The clients; a stored rate that is no usable amount (written before rates were checked) is
+    """The clients as shown: `rates` only when the rate changed or starts on a day."""
+    out = []
+    for c in _clients(store):
+        rates = [{k: r[k] for k in ("from", "rate", "currency")} for r in _rates(c)]
+        shown = {"rates": rates} if len(rates) > 1 or (rates and rates[0]["from"]) else {}
+        out.append({**{k: v for k, v in c.items() if k != "rates"}, **shown})
+    return out
+
+
+def _clients(store: Store) -> list[dict]:
+    """The clients as stored; a stored rate that is no usable amount (written before rates were checked) is
     left out and the row carries a note, so the week view and the export still answer."""
     rows = (store.read_json(CLIENTS) or {}).get("clients") or []
     out = []
     for c in rows if isinstance(rows, list) else []:
         if not isinstance(c, dict) or not isinstance(c.get("name"), str):
             continue
-        if c.get("rate") is not None and not _usable_rate(c["rate"]):
-            c = {k: v for k, v in c.items() if k not in ("rate", "currency")}
+        if (c.get("rate") is not None and not _usable_rate(c["rate"])) or ("rates" in c and not _usable_rates(c["rates"])):
+            c = {k: v for k, v in c.items() if k not in ("rate", "currency", "rates")}
             c["note"] = RATE_IGNORED
         out.append(c)
     return out
 
 
-def set_client(store: Store, name: str, rate: Optional[float], currency: str = "EUR") -> list[dict]:
+def _day(start: Any) -> Optional[str]:
+    try:
+        return dt.date.fromisoformat(start).isoformat() if start else None
+    except (TypeError, ValueError):
+        raise TimelogError("invalid", f"{start!r} is not a date like 2026-11-09") from None
+
+
+def _write_rates(store: Store, known: list[dict], name: str, rates: list[dict]) -> None:
+    last = rates[-1] if rates and rates[-1]["rate"] is not None else None
+    rows = [{k: v for k, v in c.items() if k != "note"} for c in known if c["name"] != name]
+    rows.append({"name": name, **({"rate": last["rate"], "currency": last["currency"]} if last else {}),
+                 **({"rates": rates} if rates else {})})
+    store.write_json(CLIENTS, {"clients": sorted(rows, key=lambda c: c["name"].lower())})
+
+
+def set_client(store: Store, name: str, rate: Optional[float], currency: str = "EUR",
+               start: Optional[str] = None) -> dict:
+    """Save the client's rate (None: no rate) from the day `start` on, by default today. It replaces a rate that
+    starts on the same day and touches no other. Without `start`, a client's first rate counts for every entry,
+    and as long as it is the only one, saving again on the same day corrects it. Returns the rate as stored."""
     name = " ".join(str(name or "").split())[:200]
     if not name:
         raise TimelogError("invalid", "a client needs a name")
@@ -590,19 +831,50 @@ def set_client(store: Store, name: str, rate: Optional[float], currency: str = "
     if not re.fullmatch(r"[A-Z]{3}", currency):
         raise TimelogError("invalid", "a currency is three letters, like EUR or USD")
     rate = _rate(rate)
+    today = clock.today().isoformat()
+    start = _day(start)
     with store.lock():
-        rows = [{k: v for k, v in c.items() if k != "note"} for c in clients(store) if c.get("name") != name]
-        rows.append({"name": name, **({"rate": rate, "currency": currency} if rate is not None else {})})
-        store.write_json(CLIENTS, {"clients": sorted(rows, key=lambda c: c["name"].lower())})
-    return clients(store)
+        known = _clients(store)
+        rates = _rates(next((c for c in known if c["name"] == name), {}))
+        first = not rates or (len(rates) == 1 and rates[0]["from"] is None and rates[0].get("set") == today)
+        if not start and not first:
+            start = today
+        saved = {"from": start, "rate": rate, "currency": currency}
+        rates = [r for r in rates if r["from"] != start]
+        if start or rate is not None:
+            rates.append({**saved, "set": today})
+        _write_rates(store, known, name, sorted(rates, key=lambda r: r["from"] or ""))
+    return {"name": name, **saved}
 
 
-def _money(hours: float, rate: Optional[float]) -> Optional[str]:
-    if rate is None:
-        return None
+def remove_rate(store: Store, name: str, start: Optional[str]) -> dict:
+    """Take the client's rate that starts on the day `start` (None: the one without a day) out again; the rate
+    before it then counts on. Returns the removed rate."""
+    name, start = " ".join(str(name or "").split())[:200], _day(start)
+    with store.lock():
+        known = _clients(store)
+        rates = _rates(next((c for c in known if c["name"] == name), {}))
+        gone = next((r for r in rates if r["from"] == start), None)
+        if not gone:
+            raise TimelogError("invalid", f"{name} has no rate from {start}" if start else f"{name} has no rate without a day")
+        _write_rates(store, known, name, [r for r in rates if r is not gone])
+    return {"name": name, **{k: gone[k] for k in ("from", "rate", "currency")}}
+
+
+def _exact_hours(worked: dt.timedelta) -> Decimal:
+    return Decimal(worked // dt.timedelta(microseconds=1)) / 3_600_000_000
+
+
+def _price(e: dict, worked: dt.timedelta, rates: list[dict]) -> dict:
+    """The entry's rate and currency on the day it started, its amount, and its hours for the CSV."""
+    rate, currency = _rate_on(rates, _parse(e["start"]).date())
     with localcontext() as ctx:
         ctx.prec = 40  # a Decimal context belongs to one thread; set it per call
-        return str((Decimal(str(hours)) * Decimal(str(rate))).quantize(Decimal("0.01"), ROUND_HALF_UP))
+        hours = _exact_hours(worked)
+        amount = (None if rate is None else Decimal("0.00") if not e["billable"] else
+                  (hours * Decimal(str(rate))).quantize(Decimal("0.01"), ROUND_HALF_UP))
+        whole, digits = str(hours.quantize(Decimal("0.000001"), ROUND_HALF_UP)).split(".")
+    return {"rate": rate, "currency": currency, "amount": amount, "hours_exact": f"{whole}.{digits.rstrip('0').ljust(2, '0')}"}
 
 
 def week(store: Store, day: Optional[dt.date] = None, week_starts: str = "monday",
@@ -610,31 +882,31 @@ def week(store: Store, day: Optional[dt.date] = None, week_starts: str = "monday
     now = now or clock.now()
     day = day or now.date()
     first, last = week_range(day, week_starts)
-    known = clients(store)
-    rates = {c["name"]: c.get("rate") for c in known}
-    currencies = {c["name"]: c.get("currency") or "EUR" for c in known if c.get("rate") is not None}
+    rates = {c["name"]: _rates(c) for c in _clients(store)}
     folded, starts, bad = _snapshot(store)
     lo, hi = (dt.datetime.combine(d, dt.time(), tzinfo=now.tzinfo).timestamp() for d in (first, last))  # local midnights
     ids = sorted((eid for eid, e in folded.items() if not e["deleted"] and lo <= starts[eid] < hi), key=starts.__getitem__)
     rows = [_row(folded[eid], now) for eid in ids]
     running = min((e for e in folded.values() if not e["end"] and not e["deleted"]),
                   key=lambda e: starts[e["id"]], default=None)
-    totals: dict[tuple, dict] = {}
+    totals: dict[tuple, list] = {}  # the total adds the rounded lines, so it equals the sum of the CSV
     for e in rows:
-        key = (e["client"], e["project"])
-        t = totals.setdefault(key, {"client": e["client"], "project": e["project"], "hours": 0.0, "billable_hours": 0.0})
-        t["hours"] += e["hours"]
-        if e["billable"]:
-            t["billable_hours"] += e["hours"]
-    out_totals = []
-    for t in totals.values():
-        rate = rates.get(t["client"])
-        out_totals.append({**t, "hours": round(t["hours"], 2), "billable_hours": round(t["billable_hours"], 2),
-                           "rate": rate, "amount": _money(round(t["billable_hours"], 2), rate),
-                           "currency": currencies.get(t["client"])})
+        worked = _worked(e, now)
+        e.update(_price(e, worked, rates.get(e["client"], [])))
+        totals.setdefault((e["client"], e["project"], e["currency"]), []).append((worked, e))
+    nothing, out_totals = dt.timedelta(0), []
+    for (client, project, currency), lines in totals.items():
+        used = sorted({e["rate"] for _worked_time, e in lines if e["rate"] is not None})
+        out_totals.append({
+            "client": client, "project": project, "hours": _hours(sum((w for w, _e in lines), nothing)),
+            "billable_hours": _hours(sum((w for w, e in lines if e["billable"]), nothing)),
+            "rate": used[0] if len(used) == 1 else None, **({"rates": used} if len(used) > 1 else {}),
+            "amount": str(sum(e["amount"] for _worked_time, e in lines)) if currency else None, "currency": currency})
+    for e in rows:
+        e["amount"] = None if e["amount"] is None else str(e["amount"])
     return {"from": first.isoformat(), "to": (last - dt.timedelta(days=1)).isoformat(), "week_starts": week_starts,
             "entries": rows, "totals": sorted(out_totals, key=lambda t: (t["client"].lower(), t["project"].lower())),
-            "hours": round(sum(e["hours"] for e in rows), 2),
+            "hours": _hours(sum((_worked(e, now) for e in rows), nothing)),
             "running": _row(running, now) if running else None,
             "skipped_lines": bad}
 
@@ -653,17 +925,13 @@ def to_csv(view: dict) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(CSV_HEADER)
-    rates = {t["client"]: t.get("rate") for t in view["totals"]}
-    currencies = {t["client"]: t.get("currency") for t in view["totals"]}
     for e in view["entries"]:
         start = _parse(e["start"])
         end = _parse(e["end"]) if e.get("end") else None
-        hours = round(e["hours"], 2)
-        rate = rates.get(e["client"])
         w.writerow([start.date().isoformat(), start.strftime("%H:%M"), end.strftime("%H:%M") if end else "running",
-                    f"{hours:.2f}", _cell(e["client"]), _cell(e["project"]), _cell(e["note"]), "yes" if e["billable"] else "no",
-                    "" if rate is None else rate, _money(hours, rate) if e["billable"] and rate is not None else "",
-                    currencies.get(e["client"]) or ""])
+                    e["hours_exact"], _cell(e["client"]), _cell(e["project"]), _cell(e["note"]), "yes" if e["billable"] else "no",
+                    "" if e["rate"] is None else e["rate"], e["amount"] if e["billable"] and e["amount"] else "",
+                    e["currency"] or ""])
     return buf.getvalue()
 
 

@@ -275,6 +275,8 @@ def with_results(day: dict, calc_on: bool, now: Optional[dt.datetime] = None) ->
             res = calc.evaluate_line(row["text"], now)
             if res is not None:
                 row["result"] = res.get("result") if "result" in res else None
+                if "note" in res:
+                    row["result_note"] = res["note"]
                 if "error" in res:
                     row["result_error"] = res["error"]
                 if res.get("not_math"):
@@ -298,6 +300,8 @@ def markdown(day: dict) -> str:
             marks.append("added by Hermes")
         if line.get("result"):
             marks.append(f"= {line['result']}")
+            if line.get("result_note"):
+                marks.append(line["result_note"].rstrip("."))
         elif line.get("result_error") and not line.get("result_not_math"):  # a note ending in `=` stays as written
             marks.append(f"no answer: {line['result_error']}")
         rows.append(f"- {box} {line['text']}" + (f" ({'; '.join(marks)})" if marks else ""))

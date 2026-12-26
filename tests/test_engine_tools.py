@@ -105,6 +105,14 @@ def test_run_engine_route(tmp_path):
         api.set_store_factory(None)
 
 
+def test_a_generated_password_says_that_it_stays_in_the_chat(ctx):
+    for args in ({"action": "password"}, {"action": "passphrase"}):
+        note = ctx.call("eselsbruecke_generate", **args)["note"]
+        assert "saved chat" in note and "model provider" in note and "Eselsbrücke page" in note
+    assert "note" not in ctx.call("eselsbruecke_generate", action="uuid")
+    assert "saved chat" in ctx.tools["eselsbruecke_generate"]["schema"]["description"]
+
+
 def test_schema_budget(ctx):
     total = sum(len(json.dumps(t["schema"], ensure_ascii=False)) for t in ctx.tools.values())
     print(f"\nagent tool schemas: {len(ctx.tools)} tools, {total} characters (budget {BUDGET_CHARS}, "

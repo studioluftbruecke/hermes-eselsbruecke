@@ -74,6 +74,7 @@ export function Line({ line, date, act, readOnly }) {
     h('div', { className: 'tx' },
       readOnly ? line.text : h('span', { className: 't', title: 'Click to edit', onClick: edit }, line.text),
       line.result != null ? h('span', { className: 'res' }, ` ${line.result}`) : null,
+      line.result_note ? h('span', { className: 'muted small' }, ` ${line.result_note}`) : null,
       line.result_error ? h('span', { className: 'muted small' }, ` (${line.result_error})`) : null,
       badges.length ? h('div', { className: 'meta' }, badges) : null),
     // Desktop's own menu: an opaque surface that closes on a click outside and on Escape

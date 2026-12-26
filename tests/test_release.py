@@ -77,6 +77,11 @@ def test_readme_disclosures_name_the_data_files_and_the_notices():
         assert needle in disclosures, f"Disclosures do not mention {needle}"
 
 
+def test_readme_says_where_a_password_from_the_agent_stays():
+    disclosures = _section((ROOT / "README.md").read_text(encoding="utf-8"), "Disclosures")
+    assert re.search(r"\*\*Passwords from your agent:\*\*.*saved chat.*model\s+provider", disclosures, re.S)
+
+
 def test_plugin_js_points_to_the_notices():
     first = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8").split("\n", 1)[0]
     assert "THIRD_PARTY_NOTICES.md" in first
@@ -146,3 +151,13 @@ def test_readme_install_and_update_covers_both_places():
                    "hermes -p <profile> plugins update eselsbruecke", "hermes plugins update eselsbruecke",
                    "Rescan", "Agent in <profile>", "Force reinstall", "plugins list"):
         assert needle in section, f"'Install and update' lacks: {needle}"
+
+
+def test_every_place_that_states_the_version_states_the_same_one():
+    """Hermes loads the page's routes again after an update because the manifest beside them changed."""
+    version = re.search(r'(?m)^version: "([^"]+)"$', (ROOT / "plugin.yaml").read_text(encoding="utf-8")).group(1)
+    assert json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))["version"] == version
+    assert f"\nVersion {version}. " in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^## (.+)$", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")).group(1) == version
+    first = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8").split("\n", 1)[0]
+    assert f"Eselsbrücke {version}, Desktop half" in first

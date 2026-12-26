@@ -16,7 +16,7 @@ SCHEMA = {
         "preview {changes} returns the changes in words and a preview_id for any other edit (order, options, "
         "status bar, pomodoro rhythm, tips, or dashboard and clocks as whole lists), then apply {preview_id}; "
         "versions lists saved versions (author, time, summary); restore {version}. Change the toolbox only when "
-        "the user asks. Every save is a version the user can restore. A switched-off tool's agent actions answer "
+        "the user asks. Only the user can switch on alerts while Desktop is closed. Every save is a version the user can restore. A switched-off tool's agent actions answer "
         "switched_off."
     ),
     "parameters": {"type": "object", "properties": {

@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.2.5
+
+Update both halves: the plugin where Hermes runs and the one Hermes Desktop loads. On the
+server, switch **Agent in <profile>** off and on under Capabilities → Plugins. If the page still behaves as
+before, restart Hermes once.
+
+- **Updates:** after an update, this one included, the page runs the plugin's new server code without a
+  restart of Hermes.
+- **Text diff:** comparing JSON or other repetitive text answers within seconds instead of holding a
+  processor core for minutes. When texts are too large to compare, or the machine is too busy, the page says which.
+- **Formatter:** JSON and YAML keep every number as written (`12345678901234.123456`, `1E5`). JSON with the
+  same key twice, `NaN` or `Infinity` is refused with the reason instead of losing data. JSON to YAML puts
+  quotes around texts like `NO`, `on` and `22:22`, which many YAML readers take for something else.
+- **Alerts while Desktop is closed:** only you can switch this on, in the plugin's settings. Your agent is
+  refused, because the switch starts a job that runs every minute and messages your chat apps.
+- **Passwords:** the README and the agent's answer now say that a password made in a chat stays in the saved
+  chat and is seen by your model provider. The page makes them on your computer.
+- **Amounts:** an entry is billed by its exact time instead of hours rounded to 0.01, so 20 minutes at 90 € are
+  30.00 € and not 29.70 €. The total on the page equals the sum of the CSV lines. The CSV `hours` column now has
+  up to six decimals. Amounts of earlier weeks can differ by some cents from an invoice you made with an older
+  version.
+- **Rates:** a new hourly rate counts from today, or from the day you pick, and no longer reprices past weeks.
+  A rate you already have counts for all entries before it. The page lists every rate of a client with its
+  day, says from when a saved one counts, and can take one out. If you go back to an older version, it bills every
+  week with the newest rate again, and it forgets the earlier rates of a client whose rate you save there. It also
+  shows entries that a late click had shortened at their old length again.
+- **Pomodoro with a client:** one that runs to its end is now in the time log, once, at the time its last work
+  phase ended. Before, it was lost when you started the next one, or logged at the time you stopped it. After
+  the end the page keeps "What did you finish?" with a "Finish" button. Runs that were lost before this version
+  cannot be recovered. A pomodoro that had already ended when you updated is not logged by itself, because you
+  may have entered its time by hand: the page shows it, and "Finish" logs it. A click that arrives late changes
+  only the times of the entry. Your client, note and "billable" stay. A countdown, or a pomodoro without a
+  client, never takes minutes from a client's pomodoro. Before you go back to an older version,
+  press "Finish" on a pomodoro that has ended: stopping it there logs its time a second time.
+- **Time log:** only one timer runs at a time, now also after an undo and after clicks that waited while
+  Desktop could not reach Hermes. Such a click lands where it would have been online: a timer that started
+  before another one ends where the other began, also when you had stopped it later by hand, so no hour is
+  counted twice. When you ask the agent for a timer that began earlier and another timer has run since, it
+  starts nothing and says what to do. An undo that would start a second timer is refused and says which timer runs; one that gives
+  an entry its time back gives it only up to the start of the next timer. Times you typed yourself stay as
+  you typed them, also when they overlap.
+- **Calculator and the pad's `=` lines:** `1,200` is no longer read as 1.2. Beside a number that shows the
+  decimal sign it counts as thousands (`1,200 + 3.50` is 1203.5, `1.200 € + 3,50 €` is 1203,50 €). On its
+  own, `1,200` or `1.200 €` is refused with the two ways to write it. `2.125` stays a decimal, and the
+  answer says so. Two or more groups (`1,200,000`, `1.200.000 €`) are thousands, a currency code can stand
+  first (`CHF 1'200.50`), and `1 200 €` is refused with what to type.
+
 ## 0.2.4
 
 Update both halves: the plugin where Hermes runs and the one Hermes Desktop loads.

@@ -12,7 +12,8 @@ SCHEMA = {
         "percent), '19% of 240', '2h 30m * 85 €/h', '5 km in mi', '1.5 GiB to MB', '2026-11-09 + 30 days', "
         "'2026-12-24 - today' (today in Hermes' time zone). Units: mm cm m km in ft yd mi, mg g kg t oz lb, "
         "s min h d wk, B KB MB GB TB KiB MiB GiB, € $ £ CHF, months/years with dates. Returns result (as "
-        "the user would read it) and value (dot decimal)."
+        "the user would read it) and value (dot decimal). '1,200' and '1.200 €' are refused as unclear: write 1200 "
+        "or 1.2. A note says how a number like '2.125' was read: pass it on."
     ),
     "parameters": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["calc"]},

@@ -124,6 +124,7 @@ def register(ctx) -> None:
     assert set(REGISTERED) <= set(registry.TOOLS)
     _register_skill(ctx)
     _register_reference(ctx, store)
+    _mod("timer_service").settle(store)  # so a pomodoro that runs while the plugin is updated is known
     if callable(getattr(ctx, "register_cli_command", None)):
         ctx.register_cli_command(name="eselsbruecke", help="Eselsbrücke: the helper toolbox",
                                  setup_fn=_cli_setup, handler_fn=_cli_handler,

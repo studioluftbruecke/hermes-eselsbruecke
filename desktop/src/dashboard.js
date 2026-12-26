@@ -170,7 +170,8 @@ function PadWidget({ onOpen }) {
       l.kind === 'todo' || l.kind === 'reminder'
         ? jsx('input', { type: 'checkbox', checked: false, disabled: readOnly, 'aria-label': `Done: ${l.text}`, onChange: () => act({ op: 'update', id: l.id, changes: { done: true } }) }, 'c')
         : jsx('span', { className: 'dot', 'aria-hidden': true, children: '•' }, 'c'),
-      jsx('span', { className: 'tx', children: [l.text, l.result != null ? jsx('span', { className: 'res', children: ` ${l.result}` }, 'r') : null] }, 't'),
+      jsx('span', { className: 'tx', children: [l.text, l.result != null ? jsx('span', { className: 'res', children: ` ${l.result}` }, 'r') : null,
+        l.result_note || (l.result_error && !l.result_not_math) ? jsx('span', { className: 'muted small', children: ` ${l.result_note || `(${l.result_error})`}` }, 'n') : null] }, 't'),
     ] }, l.id)) : h('p', { className: 'muted' }, q.error && !q.data ? q.error.message : q.isLoading ? 'Loading…' : 'Nothing open today.') }, 'lines'),
     more ? jsx('button', { type: 'button', className: 'link', style: { justifySelf: 'start' }, onClick: () => onOpen('pad'), children: `${more} more` }, 'more') : null,
     readOnly ? jsx('p', { className: 'note', children: 'Not connected to Hermes. Read-only.' }, 'ro')

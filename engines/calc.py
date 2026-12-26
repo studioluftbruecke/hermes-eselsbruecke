@@ -11,7 +11,9 @@ units, durations times rates, and dates. A small recursive-descent parser; nothi
     2026-12-24 - today          -> 45 days        (today in Hermes' time zone)
 
 Numbers: `.` or `,` is the decimal separator; with both in one number the last one is decimal and the
-other groups thousands (`1.234,56`, `1,234.56`). Operators: + - * / x × ÷ ^ ( ) and `%`, `of`,
+other groups thousands (`1.234,56`, `1,234.56`). A single separator with exactly three digits after it
+(`1,200`) could be either (two groups, `1,200,000`, are thousands): beside a number that shows the decimal sign (`1,200 + 3.50`) it is read to match,
+`2.125` is a decimal and the answer says so in `note`, and `1,200` or `1.200 €` is refused. Operators: + - * / x × ÷ ^ ( ) and `%`, `of`,
 `in`/`to` for conversions.
 """
 from __future__ import annotations
@@ -91,11 +93,35 @@ TOKEN_RE = re.compile(r"""
 """, re.X)
 
 
+# One separator and three digits after it: thousands or a decimal. A leading zero is a decimal.
+_GROUP_RE = re.compile(r"[1-9]\d{0,2}([.,])\d{3}")
+# Two or more groups of three can only be thousands: 1,200,000 or 1.200.000.
+_GROUPS_RE = re.compile(r"[1-9]\d{0,2}(?:([.,])\d{3})(?:\1\d{3})+")
+_SIGN_NAME = {".": "dot", ",": "comma"}
+
+
+def _bare(text: str) -> str:
+    return text.replace("_", "").replace("'", "")
+
+
+def _other(sign: str) -> str:
+    return "," if sign == "." else "."
+
+
+def _group_sign(text: str) -> Optional[str]:
+    m = _GROUP_RE.fullmatch(_bare(text))
+    return m.group(1) if m else None
+
+
 def _number(text: str) -> tuple[Decimal, Optional[str]]:
     """The value and the decimal separator the user wrote (None when the number has none)."""
-    raw = text.replace("_", "").replace("'", "")
+    raw = _bare(text)
     sep = None
-    if "," in raw and "." in raw:
+    groups = _GROUPS_RE.fullmatch(raw)
+    if groups:
+        sep = _other(groups.group(1))
+        raw = raw.replace(groups.group(1), "")
+    elif "," in raw and "." in raw:
         sep = "," if raw.rfind(",") > raw.rfind(".") else "."
         raw = raw.replace("." if sep == "," else ",", "").replace(",", ".")
     elif "," in raw:
@@ -147,6 +173,12 @@ class Parser:
         self.i = 0
         self.today = today
         self.seps: set[str] = set()
+        self.notes: list[str] = []
+        self.unclear: list[str] = []  # reported once the text turned out to be a calculation
+        nums = [val for kind, val in self.toks if kind == "num"]
+        self.group_signs = {_group_sign(n) for n in nums} - {None}
+        self.decimal_signs = {_other(sign[-1]) if _GROUPS_RE.fullmatch(_bare(n)) else sign[-1]
+                              for n in nums if not _group_sign(n) for sign in [re.findall("[.,]", n)] if sign}
         self.depth = 0
 
     def peek(self, k: int = 0):
@@ -157,6 +189,48 @@ class Parser:
         tok = self.peek()
         self.i += 1
         return tok
+
+    def number(self, i: int) -> Decimal:
+        """The value of the number token `i`; how a `1,200` was read is noted, or kept as unclear."""
+        text = self.toks[i][1]
+        spaced = [text]
+        while re.fullmatch(r"[1-9]\d{0,2}", text) and self.i == i + len(spaced) and self.peek()[0] == "num" \
+                and re.fullmatch(r"\d{3}([.,]\d+)?", self.peek()[1]):
+            spaced.append(self.take()[1])
+        if len(spaced) > 1:
+            self.unclear.append(f"A space ends a number here. Write {''.join(spaced)} without spaces.")
+            return Decimal(1)
+        sign = _group_sign(text)
+        if sign is None:
+            value, sep = _number(text)
+            if sep:
+                self.seps.add(sep)
+            return value
+        whole = _bare(text).replace(sign, "")
+        other = _other(sign)
+        if self.decimal_signs == {other}:
+            self.seps.add(other)
+            self._note(f"{text} is read as {whole}, because the {_SIGN_NAME[other]} is the decimal sign here.")
+            return Decimal(whole)
+        neighbours = [self.toks[j] for j in (i - 1, i + 1) if 0 <= j < len(self.toks)]
+        money = any(kind == "cur" or (kind == "word" and val.lower() in _CURRENCY) for kind, val in neighbours)
+        decimal = self.decimal_signs == {sign} or (sign == "." and not self.decimal_signs
+                                                   and self.group_signs == {"."})
+        if money or not decimal:
+            value = f"{Decimal(_bare(text).replace(sign, '.')).normalize():f}"
+            if _group_sign(value):
+                value += "0"  # four digits after the sign can only be a decimal
+            if self.decimal_signs == {","}:
+                value = value.replace(".", ",")
+            self.unclear.append(f"{text} can mean {whole} or {value}. Write it one of those two ways.")
+        else:
+            self._note(f"{text} is read as a decimal. Write {whole} if you meant thousands.")
+        self.seps.add(sign)
+        return _number(text)[0]
+
+    def _note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
 
     def is_op(self, *ops) -> bool:
         kind, val = self.peek()
@@ -286,22 +360,17 @@ class Parser:
             if val.lower() == "today":
                 return D(dt.datetime(base.year, base.month, base.day))
             return D(base, has_time=True)
-        if kind == "cur":  # "€ 85" or "$12"
+        before = kind == "word" and val.lower() in _CURRENCY and self.peek(1)[0] == "num"
+        if kind == "cur" or before:  # "€ 85", "$12" or "CHF 85"
             self.take()
-            nk, nv = self.peek()
-            if nk != "num":
+            if self.peek()[0] != "num":
                 raise CalcError(f"a number must follow {val}")
             self.take()
-            num, sep = _number(nv)
-            if sep:
-                self.seps.add(sep)
-            return self.maybe_units(Q(num, dict(UNITS[val][1]), UNITS[val][2]))
+            _factor, dims, shown = UNITS[val.lower()]
+            return self.maybe_units(Q(self.number(self.i - 1), dict(dims), shown))
         if kind == "num":
             self.take()
-            num, sep = _number(val)
-            if sep:
-                self.seps.add(sep)
-            return self.maybe_units(Q(num))
+            return self.maybe_units(Q(self.number(self.i - 1)))
         if kind is None:
             raise CalcError("the expression ends too early")
         raise NotACalculation(f"unexpected {val!r}")
@@ -315,7 +384,7 @@ class Parser:
         # adjacent quantities of the same dimension add up: "2h 30m", "1 km 200 m"
         while self.peek()[0] == "num" and q.dims and not q.cal:
             save = self.i
-            nk, nv = self.take()
+            self.take()
             if not self.unit_ahead():
                 self.i = save
                 break
@@ -329,10 +398,7 @@ class Parser:
             if d2 != q.dims or c2:
                 self.i = save
                 break
-            num, sep = _number(nv)
-            if sep:
-                self.seps.add(sep)
-            q = Q(q.value + num * f2, q.dims, q.hint)
+            q = Q(q.value + self.number(save) * f2, q.dims, q.hint)
         return q
 
     def unit_expr(self, required: bool = False):
@@ -518,7 +584,7 @@ def render(value, target, seps: set) -> dict:
 
 
 def evaluate(text: str, now: Optional[dt.datetime] = None) -> dict:
-    """{"result": shown text, "kind", "value" (dot decimal), "unit"?, "expression"}; raises CalcError."""
+    """{"result": shown text, "kind", "value" (dot decimal), "unit"?, "expression", "note"?}; raises CalcError."""
     if not isinstance(text, str) or not text.strip():
         raise CalcError("empty expression")
     if len(text) > MAX_LEN:
@@ -531,6 +597,8 @@ def evaluate(text: str, now: Optional[dt.datetime] = None) -> dict:
         try:
             p = Parser(expr, now or dt.datetime.now())
             value, target = p.statement()
+            if p.unclear:
+                raise CalcError(p.unclear[0])
             out = render(value, target, p.seps)
         except CalcError:
             raise
@@ -539,6 +607,8 @@ def evaluate(text: str, now: Optional[dt.datetime] = None) -> dict:
         except (ArithmeticError, ValueError, TypeError, RecursionError) as exc:
             raise CalcError(f"no answer for this expression ({type(exc).__name__})") from exc
     out["expression"] = expr
+    if p.notes:
+        out["note"] = " ".join(p.notes)
     return out
 
 

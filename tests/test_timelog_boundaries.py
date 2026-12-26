@@ -149,6 +149,44 @@ def test_a_stored_rate_that_is_no_number_is_ignored_with_a_note(routes, tl):
     assert {c["name"]: c for c in tl.clients(store)}["Acme"] == {"name": "Acme", "rate": 90.0, "currency": "EUR"}
 
 
+@pytest.mark.parametrize("rates", [
+    None, "80", [5], [{"from": None, "rate": 80.0}], [{"from": "soon", "rate": 80.0, "currency": "EUR"}],
+    [{"from": None, "rate": float("nan"), "currency": "EUR"}],
+    [{"from": "2026-11-10", "rate": 1.0, "currency": "EUR"}, {"from": "2026-11-09", "rate": 2.0, "currency": "EUR"}],
+])
+def test_a_damaged_rate_history_gives_a_note_and_no_amount(routes, tl, rates):
+    api, store = routes
+    store.write_json("clients.json", {"clients": [{"name": "Acme", "rate": 80.0, "currency": "EUR", "rates": rates}]})
+    tl.apply_op(store, {"op": "add", "fields": {"client": "Acme", "minutes": 60, "end": at(1).isoformat()}}, "user", now=at(1))
+    status, body = api.timelog_get()
+    assert status == 200 and "rate" in body["clients"][0]["note"] and body["week"]["totals"][0]["amount"] is None
+    assert api.timelog_export()[0] == 200
+
+
+def test_the_route_sets_a_rate_from_a_day_and_refuses_what_is_no_day(routes):
+    api, _store = routes
+    api.timelog_post({"op": "client", "name": "Acme", "rate": 80})
+    status, body = api.timelog_post({"op": "client", "name": "Acme", "rate": 95, "from": "2026-11-10"})
+    assert status == 200 and [(r["from"], r["rate"]) for r in body["clients"][0]["rates"]] == [(None, 80.0), ("2026-11-10", 95.0)]
+    for bad in ("soon", "2026-02-30", 20261110, ["2026-11-10"]):
+        status, body = api.timelog_post({"op": "client", "name": "Acme", "rate": 100, "from": bad})
+        assert status == 400 and "date like" in body["message"], bad
+
+
+def test_the_route_says_what_a_save_did_and_takes_a_rate_out(routes):
+    api, _store = routes
+    set_clock(at(0))
+    first = api.timelog_post({"op": "client", "name": "Acme", "rate": 80})[1]["rate_change"]
+    assert first == {"done": "saved", "name": "Acme", "from": None, "rate": 80.0, "currency": "EUR"}
+    set_clock(at(24))
+    assert api.timelog_post({"op": "client", "name": " Acme ", "rate": 95})[1]["rate_change"]["from"] == "2026-11-10"
+    status, body = api.timelog_post({"op": "client", "name": "Acme", "remove": True, "from": "2026-11-10"})
+    assert status == 200 and body["rate_change"] == {"done": "removed", "name": "Acme", "from": "2026-11-10", "rate": 95.0, "currency": "EUR"}
+    assert body["clients"] == [{"name": "Acme", "rate": 80.0, "currency": "EUR"}]
+    status, body = api.timelog_post({"op": "client", "name": "Acme", "remove": True, "from": "2026-11-10"})
+    assert status == 400 and "no rate from 2026-11-10" in body["message"]
+
+
 def test_a_large_rate_keeps_every_cent_on_any_thread(tmp_path, tl):
     import threading
 
@@ -242,7 +280,10 @@ def test_clearing_end_never_leaves_two_timers_running(tmp_path, tl):
         tl.apply_op(s, {"op": "edit", "entry_id": done["id"], "fields": {"end": ""}}, "user", now=at(2))
     assert err.value.code == "running" and "Now" in str(err.value)
     assert [e["client"] for e in tl.entries(s, now=at(2)) if e["running"]] == ["Now"]
-    tl.apply_op(s, {"op": "stop"}, "user", now=at(2))
+    now = tl.apply_op(s, {"op": "stop"}, "user", now=at(2))["entry"]["id"]
+    with pytest.raises(tl.TimelogError, match="Now started at 10:00"):  # its hour would count for both
+        tl.apply_op(s, {"op": "edit", "entry_id": done["id"], "fields": {"end": ""}}, "user", now=at(2))
+    tl.apply_op(s, {"op": "delete", "entry_id": now}, "user", now=at(2))
     reopened = tl.apply_op(s, {"op": "edit", "entry_id": done["id"], "fields": {"end": ""}}, "user", now=at(2))
     assert reopened["entry"]["end"] is None
 

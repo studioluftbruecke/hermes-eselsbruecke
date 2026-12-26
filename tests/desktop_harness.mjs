@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 export const SRC = path.resolve(here, '..', 'desktop', 'src')
 // The version the bundle under test carries (core.js VERSION); the fake /health answers `server.version`.
-export const HARNESS_VERSION = '0.2.4'
+export const HARNESS_VERSION = JSON.parse(fs.readFileSync(path.resolve(here, '..', 'dashboard', 'manifest.json'), 'utf8')).version
 
 const SDK = `
 const listeners = new Map()
@@ -28,7 +28,8 @@ export function atom(value) {
 export const calls = []
 const any = () => null
 export const useValue = a => a.get()
-export const useQuery = () => ({})
+// a test that draws a loaded page sets globalThis.esbQuery (options -> { data }) and removes it again
+export const useQuery = o => (globalThis.esbQuery ? globalThis.esbQuery(o) : {})
 // React Query's client as far as the plugin uses it outside components: the cache answers what was set
 // or fetched last, and every success is announced to cache subscribers in TanStack v5's event shape
 // ({ type: 'updated', action: { type: 'success' }, query }). fetchQuery always calls queryFn (no staleTime).
@@ -74,7 +75,7 @@ export const useRef = v => ({ current: v })
 export class Component { constructor(props) { this.props = props } }
 `
 const JSX = `
-export const jsx = (type, props) => ({ type, props })
+export const jsx = (type, props, key) => (key === undefined ? { type, props } : { type, props, key })
 export const jsxs = jsx
 `
 

@@ -11,7 +11,7 @@ SCHEMA = {
         "project?, label?} uses the rhythm from the toolbox (default 25/5, long break 15 after four); "
         "pause, resume; stop {result?: what the user finished, which goes into the pad as a done line}; "
         "status gives the phase, minutes left and, in a break, a tip. One timer runs at a time. A pomodoro with "
-        "a client adds its work minutes to the time log when it stops."
+        "a client adds its work minutes to the time log when it stops or its plan runs out (then stop only adds result)."
     ),
     "parameters": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["start", "pause", "resume", "stop", "status"]},

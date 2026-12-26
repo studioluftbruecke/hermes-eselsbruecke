@@ -1,5 +1,5 @@
-"""Text tools for `eselsbruecke_text` and the page's diff: a line and word diff (difflib), a Python
-regex test, and counts with Hermes' own token estimate.
+"""Text tools for `eselsbruecke_text` and the page's diff: a line and word diff (difflib) and a Python
+regex test, each in a child process with a time limit, and counts with Hermes' own token estimate.
 
 The Regex tester page uses JavaScript `RegExp` (the flavour web developers write); this module tests
 Python `re` and names its flavour in every answer. The token estimate is Hermes' own rule
@@ -8,15 +8,16 @@ one token; it is labelled as an estimate. The exact o200k count lives on the Des
 """
 from __future__ import annotations
 
-import difflib
 import json
 import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 MAX_TEXT = 200_000
 MAX_MATCHES = 200
+DIFF_TIMEOUT_S = 20.0  # wall time for a busy machine; engines/diff.py ends after about 6 s of CPU time
 CHARS_PER_TOKEN = 4
 _CJK_DENSE_RE = re.compile("[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
 
@@ -52,44 +53,20 @@ def count(text: str) -> dict:
                             "the exact o200k count is on the Token counter page"}
 
 
-def _words(a: str, b: str) -> list[dict]:
-    wa, wb = re.findall(r"\s+|\w+|[^\w\s]", a), re.findall(r"\s+|\w+|[^\w\s]", b)
-    out = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=wa, b=wb, autojunk=False).get_opcodes():
-        if op == "equal":
-            out.append({"op": "same", "text": "".join(wa[i1:i2])})
-        else:
-            if i2 > i1:
-                out.append({"op": "del", "text": "".join(wa[i1:i2])})
-            if j2 > j1:
-                out.append({"op": "add", "text": "".join(wb[j1:j2])})
-    return out
-
-
 def diff(left: str, right: str, context: int = 3) -> dict:
-    a, b = _cap(left, "left"), _cap(right, "right")
-    la, lb = a.splitlines(), b.splitlines()
-    rows: list[dict] = []
-    added = removed = changed = 0
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=la, b=lb, autojunk=False).get_opcodes():
-        if op == "equal":
-            for k in range(i2 - i1):
-                rows.append({"op": "same", "left_no": i1 + k + 1, "right_no": j1 + k + 1, "text": la[i1 + k]})
-        elif op == "replace" and (i2 - i1) == (j2 - j1):
-            for k in range(i2 - i1):
-                changed += 1
-                rows.append({"op": "change", "left_no": i1 + k + 1, "right_no": j1 + k + 1,
-                             "left": la[i1 + k], "right": lb[j1 + k], "words": _words(la[i1 + k], lb[j1 + k])})
-        else:
-            for k in range(i1, i2):
-                removed += 1
-                rows.append({"op": "del", "left_no": k + 1, "text": la[k]})
-            for k in range(j1, j2):
-                added += 1
-                rows.append({"op": "add", "right_no": k + 1, "text": lb[k]})
-    unified = "\n".join(difflib.unified_diff(la, lb, "left", "right", n=context, lineterm=""))
-    return {"identical": a == b, "added": added, "removed": removed, "changed": changed, "rows": rows,
-            "unified": unified}
+    """Rows, counts and a unified diff, computed by engines/diff.py in a short-lived child process, because
+    difflib can need minutes for a few KB and nothing can interrupt it in this one."""
+    job = {"left": _cap(left, "left"), "right": _cap(right, "right"), "context": context}
+    try:
+        done = _child([str(Path(__file__).with_name("diff.py"))], job, DIFF_TIMEOUT_S)
+    except subprocess.TimeoutExpired as exc:
+        raise TextError("The machine was too busy to compare these texts in time. Try again, or compare smaller parts.") from exc
+    if done.returncode != 0:
+        raise TextError("the diff failed: " + (done.stderr.strip().splitlines() or ["no output"])[-1])
+    out = json.loads(done.stdout)
+    if out.get("too_large"):
+        raise TextError("These texts are too large to compare. Compare smaller parts.")
+    return out
 
 
 FLAG_MAP = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL, "x": re.VERBOSE}
@@ -115,12 +92,9 @@ def regex(pattern: str, text: str, flags: str = "", timeout_s: float = 2.0) -> d
     except re.error as exc:
         return {"flavour": "python re", "valid": False, "error": str(exc),
                 "position": getattr(exc, "pos", None)}
-    payload = json.dumps({"p": pattern, "t": text, "f": bits, "max": MAX_MATCHES, "budget": MATCH_TEXT_BUDGET,
-                          "piece": MATCH_PIECE})
+    job = {"p": pattern, "t": text, "f": bits, "max": MAX_MATCHES, "budget": MATCH_TEXT_BUDGET, "piece": MATCH_PIECE}
     try:
-        with tempfile.TemporaryDirectory(prefix="esb-rx-") as cwd:
-            done = subprocess.run([sys.executable, "-I", "-S", "-c", _CHILD], input=payload, capture_output=True,
-                                  text=True, timeout=timeout_s, cwd=cwd, env=_child_env(), close_fds=True)
+        done = _child(["-c", _CHILD], job, timeout_s)
     except subprocess.TimeoutExpired as exc:
         raise TextError(f"the pattern took longer than {timeout_s} s (catastrophic backtracking?)") from exc
     if done.returncode != 0:
@@ -154,6 +128,13 @@ for m in rx.finditer(a["t"]):
                 "named": {k: cut(v) for k, v in m.groupdict().items()}})
 sys.stdout.write(json.dumps({"matches": out, "truncated": trunc, "clipped": clipped}))
 """
+
+
+def _child(code: list, job: dict, timeout_s: float) -> subprocess.CompletedProcess:
+    """`code` (a script's path, or -c and its text) run by this Python in an empty folder, the job on stdin."""
+    with tempfile.TemporaryDirectory(prefix="esb-text-") as cwd:
+        return subprocess.run([sys.executable, "-I", "-S", *code], input=json.dumps(job), capture_output=True,
+                              text=True, timeout=timeout_s, cwd=cwd, env=_child_env(), close_fds=True)
 
 
 def _child_env() -> dict:

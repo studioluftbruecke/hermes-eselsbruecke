@@ -381,6 +381,15 @@ def _version_numbers(store: Store) -> list[int]:
     return sorted(nums)
 
 
+def _user_only(old: dict, new: dict, author: str) -> None:
+    """The alert job runs every minute and messages every home channel, so only a person starts it."""
+    if author == "agent" and new["alerts"]["while_closed"] and not old["alerts"]["while_closed"]:
+        raise ToolboxError("user_only", "Nothing was changed: only the user can switch on \"Alerts while Desktop is "
+                                        "closed\". It starts a job that runs every minute and sends messages to "
+                                        "their chat apps. Tell them where the switch is: Settings, Plugins, "
+                                        "Eselsbrücke, Alerts.")
+
+
 def save(store: Store, doc: dict, author: str, summary: Optional[str] = None) -> dict:
     """Validate and write the toolbox, keep a version, prune old ones, run AFTER_SAVE.
 
@@ -392,6 +401,7 @@ def save(store: Store, doc: dict, author: str, summary: Optional[str] = None) ->
         raise ToolboxError("invalid", "The toolbox was not saved: " + "; ".join(errors[:8]), errors=errors)
     with store.lock():
         old, problem = load_state(store)
+        _user_only(old, clean, author)
         changes = describe_changes(old, clean)
         text = summary or (", ".join(changes) if changes else "No change")
         kept = _keep_broken(store) if problem else None
@@ -516,6 +526,7 @@ def preview(store: Store, patch: dict, author: str) -> dict:
         clean, errors = validate(merged)
         if errors:
             raise ToolboxError("invalid", "These changes are not valid: " + "; ".join(errors[:8]), errors=errors)
+        _user_only(current, clean, author)
         changes = describe_changes(current, clean)
         pid = doc_hash({"base": current, "new": clean})
         store.write_json(PREVIEW, {"id": pid, "base": doc_hash(current), "doc": clean, "changes": changes,

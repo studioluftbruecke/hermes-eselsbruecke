@@ -302,3 +302,15 @@ def test_a_stored_line_the_calculator_cannot_read_still_shows_the_pad(tmp_path, 
         assert "2 * 3 =" in sub("reference").expand_text(store, "today", lambda: True, clock.when)
     finally:
         api.set_store_factory(None)
+
+
+def test_the_pad_shows_how_an_unclear_number_was_read_or_why_it_was_not(tmp_path, pad):
+    s = make_store(tmp_path)
+    now = set_clock(dt.datetime(2026, 11, 9, 9, 0, tzinfo=BERLIN)).when
+    pad.add_lines(s, [{"text": "2.125 * 2 ="}, {"text": "Rent: 1.200 € * 3 ="}, {"text": "1.200 € + 3,50 € ="}], "user")
+    dec, refused, grouped = pad.with_results(pad.load_day(s), True, now)["lines"]
+    assert dec["result"] == "4.25" and "read as a decimal" in dec["result_note"]
+    assert refused["result"] is None and "1200 or 1.2" in refused["result_error"]
+    assert grouped["result"] == "1203,50 €" and "read as 1200" in grouped["result_note"]
+    text = pad.markdown(pad.with_results(pad.load_day(s), True, now))
+    assert "= 4.25; 2.125 is read as a decimal" in text and "no answer: 1.200 can mean" in text

@@ -153,7 +153,8 @@ export async function replayOutbox() {
           const r = (out.results || [])[0] || {}
           if (r.error) alertBoth('Eselsbrücke', `A time-log change made offline was refused: ${r.message || r.error}`, 'warning')
         } else {
-          await post('/timer', item.op)
+          const out = await post('/timer', item.op)
+          if (out.note) alertBoth('Eselsbrücke', out.note, 'warning')
         }
       } catch (error) {
         if (waitsForBackend(error)) break

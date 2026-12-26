@@ -82,7 +82,23 @@ export function rateOp(row) {
   const name = tidy(row.name)
   const currency = currencyCode(row.currency)
   if (!name || !currency) return null
-  return { op: 'client', name, rate: row.rate === '' || row.rate == null ? null : Number(row.rate), currency }
+  return { op: 'client', name, rate: row.rate === '' || row.rate == null ? null : Number(row.rate), currency, ...(row.from ? { from: row.from } : {}) }
+}
+
+const rateAmount = r => (r.rate == null ? 'no rate' : `${r.rate} ${r.currency || 'EUR'}`)
+
+/** Every rate a client has, as { from, text }; `from` names it when it is taken out. */
+export function rateLines(client) {
+  if (!client) return []
+  const rates = client.rates || (client.rate == null ? [] : [{ from: null, rate: client.rate, currency: client.currency }])
+  return rates.map((r, i) => ({ from: r.from, text: `${rateAmount(r)} ${r.from ? `from ${r.from}` : rates[i + 1] ? `before ${rates[i + 1].from}` : 'for every entry'}` }))
+}
+
+/** What a save or a removal did, from the backend's `rate_change`. */
+export function rateChangeText(c) {
+  const what = `${rateAmount(c)} for ${c.name}`
+  if (c.done === 'saved') return `Saved: ${what}${c.from ? ` from ${c.from}, until the next rate starts.` : ', for every entry.'}`
+  return `Taken out: ${what}${c.from ? ` from ${c.from}` : ', the rate without a day'}. To bring it back, save it again with a day in "from".`
 }
 
 /** The manual-add form as an `add` op with date (YYYY-MM-DD), duration and/or start/end clock times.
@@ -220,7 +236,8 @@ export function TimelogTool() {
   const outbox = useValue($outbox)
   useValue($tick)
   const [f, setF] = useDraft(DRAFT.timelogForm, { client: '', project: '', note: '', date: '', from: '', to: '', minutes: '' })
-  const [rate, setRate] = useState({ name: '', rate: '', currency: '' })
+  const [rate, setRate] = useState({ name: '', rate: '', currency: '', from: '' })
+  const [rateChange, setRateChange] = useState(null) // what the last rate click did
   const [edit, setEdit] = useState(null) // the entry being edited: { id, date, client, project, note, from, to, duration }
   const set = k => v => setF({ ...f, [k]: v })
   const week = q.data && q.data.week
@@ -232,16 +249,16 @@ export function TimelogTool() {
     refresh()
     return sent
   }
-  /** One click the backend answers at once. False when it refused (the reason is a toast). */
+  /** One click the backend answers at once: its answer, or null when it refused (the reason is a toast). */
   const click = async body => {
     try {
       // the answer is the week of `date`: without it a click in an earlier week would show this week
       const out = await post('/timelog', date ? { ...body, date } : body)
       client.setQueryData(key, out)
-      return true
+      return out
     } catch (error) {
       alertBoth('Eselsbrücke', error.message, 'warning')
-      return false
+      return null
     }
   }
   const addManual = async () => {
@@ -269,6 +286,12 @@ export function TimelogTool() {
   // a text field, not a time picker: the picker follows the computer's 12 or 24 hour setting, the rows are always 24 hour
   const clockCell = (entry, k, label, extra) => editCell(entry, k, label, { className: 'inp mono hm', placeholder: '09:30', maxLength: 5, inputMode: 'numeric', ...(extra || {}) })
   const rateBody = rateOp(rate)
+  const rateName = tidy(rate.name)
+  const changeRate = async body => {
+    const out = await click(body)
+    setRateChange((out && out.rate_change) || null)
+    refresh() // the other weeks on this page may have another amount now
+  }
   const fields = () => ({ client: f.client.trim(), project: f.project.trim(), note: f.note.trim() })
   const manualReady = Boolean(f.client.trim() && (tidy(f.minutes) || (tidy(f.from) && tidy(f.to))))
   const runningHours = running ? Math.max(0, Date.now() - new Date(running.start).getTime()) / 3600000 : 0
@@ -345,18 +368,26 @@ export function TimelogTool() {
         jsx('td', { children: t.client }, 'c'), jsx('td', { children: t.project }, 'p'),
         jsx('td', { className: 'n', children: hours(t.hours) }, 'h'),
         jsx('td', { className: 'n', children: amountLabel(t) }, 'a'),
-      ] }, `${t.client}/${t.project}`)))),
+      ] }, JSON.stringify([t.client, t.project, t.currency]))))),
       h('div', { className: 'row' },
         h(Btn, { onClick: shown(async () => { const r = await rest(`/timelog/export${week ? `?date=${week.from}` : ''}`); download(r.filename, r.csv) }) }, 'Download CSV'),
         h(CopyCsv, { from: week.from }))) : null,
-    h('div', { className: 'panel row' },
+    h('div', { className: 'panel col' }, h('div', { className: 'row' },
       h('span', { className: 'muted small' }, 'Hourly rate'),
       h(Input, { value: rate.name, onChange: v => setRate({ ...rate, name: v }), list: 'esb-clients', placeholder: 'Client' }),
       h(Input, { type: 'number', value: rate.rate, onChange: v => setRate({ ...rate, rate: v }), placeholder: 'per hour', 'aria-label': 'Rate per hour', style: { width: 110 } }),
       h(Input, { value: rate.currency, onChange: v => setRate({ ...rate, currency: v }), list: 'esb-currencies', placeholder: 'EUR', maxLength: 3, 'aria-label': 'Currency', style: { width: 70 } }),
       h('datalist', { id: 'esb-currencies' }, CURRENCIES.map(c => jsx('option', { value: c }, c))),
-      h(Btn, { disabled: !rateBody, onClick: () => click(rateBody) }, 'Save rate'),
-      currencyCode(rate.currency) ? null : h('span', { className: 'note' }, 'A currency is three letters, like EUR.')))
+      h('span', { className: 'muted small' }, 'from'),
+      h(Input, { type: 'date', value: rate.from, onChange: v => setRate({ ...rate, from: v }), 'aria-label': 'Rate counts from', className: 'inp mono', style: { width: 136 } }),
+      h(Btn, { disabled: !rateBody, onClick: () => changeRate(rateBody) }, 'Save rate'),
+      currencyCode(rate.currency) ? null : h('span', { className: 'note' }, 'A currency is three letters, like EUR.')),
+      rateChange && rateChange.name === rateName ? h('p', { className: 'small', role: 'status' }, rateChangeText(rateChange)) : null,
+      h('div', null, rateLines(clients.find(c => c.name === rateName)).map(line => jsx('div', { className: 'row small', children: [
+        jsx('span', { className: 'mono', children: line.text }, 't'),
+        jsx('button', { type: 'button', className: 'link', 'aria-label': `Take out ${line.text}`, onClick: () => changeRate({ op: 'client', name: rateName, remove: true, from: line.from }), children: 'take out' }, 'x'),
+      ] }, line.from || 'always'))),
+      h('p', { className: 'note' }, 'A rate counts for entries that start on the day in "from" or later, until the client\'s next rate starts. An empty "from" is today on the clock of Hermes. A client\'s first rate counts for every entry.')))
 }
 
 function CopyCsv({ from }) {

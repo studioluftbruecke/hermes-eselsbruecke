@@ -7,7 +7,7 @@
 // Prints one JSON line { cases, failed, failures }; exit 1 on a failure.
 import assert from 'assert'
 
-import { bundle, fresh, suite } from './desktop_harness.mjs'
+import { bundle, fresh, suite, HARNESS_VERSION } from './desktop_harness.mjs'
 
 // the colour tool asks `window` whether Desktop has a screen picker
 globalThis.window = globalThis
@@ -30,7 +30,7 @@ const expand = n => (n == null || typeof n !== 'object' ? n : Array.isArray(n) ?
 
 await t.test('the bundle under test carries the harness version', async () => {
   const { M } = await fresh(file)
-  assert.strictEqual(M.VERSION, '0.2.4')
+  assert.strictEqual(M.VERSION, HARNESS_VERSION)
 })
 
 await t.test('world clock: adding a place appends it, and the save body is the whole document with the new list', async () => {
@@ -280,8 +280,45 @@ await t.test('time log: the rate row sends a three-letter currency, EUR when the
   assert.deepStrictEqual(T.rateOp({ name: ' Acme ', rate: '95', currency: 'chf' }), { op: 'client', name: 'Acme', rate: 95, currency: 'CHF' })
   assert.deepStrictEqual(T.rateOp({ name: 'Acme', rate: '80.5', currency: '' }), { op: 'client', name: 'Acme', rate: 80.5, currency: 'EUR' })
   assert.deepStrictEqual(T.rateOp({ name: 'Acme', rate: '', currency: 'USD' }), { op: 'client', name: 'Acme', rate: null, currency: 'USD' })
+  assert.deepStrictEqual(T.rateOp({ name: 'Acme', rate: '90', currency: '', from: '2026-11-16' }), { op: 'client', name: 'Acme', rate: 90, currency: 'EUR', from: '2026-11-16' })
   assert.strictEqual(T.rateOp({ name: '  ', rate: '80', currency: 'EUR' }), null)
   assert.strictEqual(T.rateOp({ name: 'Acme', rate: '80', currency: 'euros' }), null)
+})
+
+await t.test('time log: every stored rate is listed with its days, and a save says from when it counts', async () => {
+  const { M } = await fresh(file)
+  const T = M.timelogTool
+  const rates = [{ from: null, rate: 80, currency: 'EUR' }, { from: '2026-11-11', rate: 120.5, currency: 'USD' }, { from: '2026-12-01', rate: null, currency: 'EUR' }]
+  assert.deepStrictEqual(T.rateLines({ name: 'Acme', rate: 120.5, currency: 'USD', rates }).map(l => [l.from, l.text]),
+    [[null, '80 EUR before 2026-11-11'], ['2026-11-11', '120.5 USD from 2026-11-11'], ['2026-12-01', 'no rate from 2026-12-01']])
+  assert.deepStrictEqual(T.rateLines({ name: 'Acme', rate: 80 }).map(l => l.text), ['80 EUR for every entry'])
+  assert.deepStrictEqual([T.rateLines({ name: 'Internal' }), T.rateLines(undefined)], [[], []])
+  const change = (done, from, rate) => T.rateChangeText({ done, name: 'Acme', from, rate, currency: 'EUR' })
+  assert.strictEqual(change('saved', '2026-11-27', 120), 'Saved: 120 EUR for Acme from 2026-11-27, until the next rate starts.')
+  assert.strictEqual(change('saved', '2026-11-27', null), 'Saved: no rate for Acme from 2026-11-27, until the next rate starts.')
+  assert.strictEqual(change('saved', null, 80), 'Saved: 80 EUR for Acme, for every entry.')
+  assert.match(change('removed', '2026-11-27', 120), /^Taken out: 120 EUR for Acme from 2026-11-27\. /)
+  assert.match(change('removed', null, 80), /^Taken out: 80 EUR for Acme, the rate without a day\. /)
+})
+
+const WEEK = (from, entries, totals) => ({ from, to: from, entries, totals, hours: 1, running: null })
+const TOTAL = (client, project, currency) => ({ client, project, hours: 1, billable_hours: 1, amount: currency && '80.00', currency })
+
+await t.test('time log: no two rows of a table share a key, also with one client in several currencies', async () => {
+  const { M } = await fresh(file)
+  const entry = { client: 'Two', project: '', note: '', start: '2026-11-09T09:00:00+01:00', end: '2026-11-09T10:00:00+01:00', hours: 1, billable: true, by: 'user' }
+  const totals = [TOTAL('Two', '', 'EUR'), TOTAL('Two', '', 'USD'), TOTAL('Two', '', null), TOTAL('a/b', 'c', 'EUR'), TOTAL('a', 'b/c', 'EUR')]
+  globalThis.esbQuery = () => ({ data: { clients: [{ name: 'Two' }, { name: 'a' }], week: WEEK('2026-11-09', [{ ...entry, id: 'e1' }, { ...entry, id: 'e2' }], totals) } })
+  try {
+    const page = nodes(expand(M.page.TOOL_VIEWS.timelog()))
+    assert.strictEqual(page.filter(n => n.type === 'tr').length, 1 + 2 + totals.length)
+    for (const n of page) {
+      const keys = [].concat(n.props.children || []).flat().map(c => c && c.key).filter(k => k !== undefined && k !== null)
+      assert.strictEqual(new Set(keys).size, keys.length, `two children of <${n.type}> share a key: ${keys.join(', ')}`)
+    }
+  } finally {
+    delete globalThis.esbQuery
+  }
 })
 
 const LINE = { id: 'l1', kind: 'todo', text: 'Call the bank', done: false }
@@ -391,6 +428,89 @@ await t.test('drafts: every tool shows what its fields held, so the text survive
   assert.strictEqual(start('regex', 'aria-label', 'Flags'), 'gi')
   assert.strictEqual(start('encode', 'aria-label', 'Direction'), 'encode')
   assert.strictEqual(store.has('formatter.text'), false, 'a draft was written to storage (drafts are memory only)')
+})
+
+await t.test('pad: the page shows how an unclear number was read, and why it was not', async () => {
+  const { M } = await fresh(file)
+  const lines = [{ ...LINE, id: 'n1', text: '2.125 * 2 =', result: '4.25', result_note: '2.125 is read as a decimal. Write 2125 if you meant thousands.' },
+    { ...LINE, id: 'n2', text: '1,200 * 3 =', result: null, result_error: '1,200 can mean 1200 or 1.2. Write it one of those two ways.' }]
+  const [read, refused] = lines.map(line => text(M.pad.Line({ line, date: '2026-11-11', act: () => {}, readOnly: false })))
+  assert.match(read, /4\.25 2\.125 is read as a decimal/)
+  assert.match(refused, /1,200 can mean 1200 or 1\.2/)
+  globalThis.esbQuery = () => ({ data: { day: { date: '2026-11-11', lines } } })
+  try {
+    const widget = text(expand(M.dashboard.Dashboard({ data: undefined, narrow: false, onOpen: () => {} })))
+    assert.match(widget, /4\.25 2\.125 is read as a decimal/)
+    assert.match(widget, /1,200 can mean 1200 or 1\.2/)
+  } finally {
+    delete globalThis.esbQuery
+  }
+})
+
+await t.test('pomodoro: a plan that ran out keeps the question and a Finish button beside Start', async () => {
+  const { M, server, ctx } = await fresh(file)
+  const now = Date.now()
+  const timer = { id: 't1', kind: 'pomodoro', client: 'Acme', entry: 'e-t1-1', plan: M.pomodoroPlan(25, 5, 15, 4), paused: [],
+    started: new Date(now - 3 * 3600000).toISOString(), ended: new Date(now - 50 * 60000).toISOString(), auto: true }
+  M.$timer.set(timer)
+  M.$tick.set(now)
+  server.timer = timer
+  M.drafts.setDraft(M.drafts.DRAFT.pomodoroResult, 'the export')
+  const page = nodes(M.page.TOOL_VIEWS.pomodoro())
+  const labels = page.filter(n => n.props.onClick).map(text)
+  assert.ok(labels.includes('Finish') && labels.includes('Start 25/5') && !labels.includes('Stop'), labels.join())
+  assert.match(text(page[0]), /Done.*in the time log for Acme/s)
+  const bodies = []
+  const rest = ctx.rest
+  ctx.rest = (p, o) => { if (o && o.body && o.body.op) bodies.push(o.body); return rest(p, o) }
+  await page.find(n => n.props.onClick && text(n) === 'Finish').props.onClick()
+  assert.deepStrictEqual(bodies.map(b => [b.op, b.result]), [['stop', 'the export']])
+  assert.strictEqual(M.$timer.get(), null)
+  assert.strictEqual(M.drafts.getDraft(M.drafts.DRAFT.pomodoroResult), '')
+  assert.ok(!nodes(M.page.TOOL_VIEWS.pomodoro()).some(n => text(n) === 'Finish'), 'Finish without a timer')
+})
+
+await t.test('pomodoro: the page says when the time of a finished one is not in the time log yet, and what Finish does', async () => {
+  const { M, server } = await fresh(file)
+  const now = Date.now()
+  const timer = { id: 't1', kind: 'pomodoro', client: 'Acme', plan: M.pomodoroPlan(25, 5, 15, 4), paused: [], started: new Date(now - 3 * 3600000).toISOString() }
+  const page = more => {
+    M.$timer.set({ ...timer, ...more })
+    M.$tick.set(now)
+    return text(M.page.TOOL_VIEWS.pomodoro())
+  }
+  const ended = new Date(now - 50 * 60000).toISOString()
+  const missing = /not in the time log yet\. Finish adds it, starting a new timer does not/
+  assert.match(page({}), missing, 'one that ended before the update')
+  assert.match(page({ settles: true, ended, auto: true }), missing, 'one that ended while the time log was off')
+  assert.doesNotMatch(page({ settles: true }), /time log/, 'the server logs it with the next poll')
+  assert.doesNotMatch(page({ settles: true, ended, entry: 'e-t1' }), missing)
+  assert.doesNotMatch(page({ client: undefined }), /time log/)
+  assert.doesNotMatch(page({ local: true }), /time log yet/, 'a timer that waits in the outbox')
+  assert.doesNotMatch(page({ started: new Date(now - 60000).toISOString() }), missing, 'a running one')
+  server.tools = [...server.tools, { id: 'timelog', title: 'Time log', group: 'daily', on: false }]
+  globalThis.esbQuery = () => ({ data: { tools: server.tools, toolbox: server.toolbox } })
+  try {
+    assert.match(page({}), /Time log is switched off, so Finish does not log/)
+  } finally {
+    delete globalThis.esbQuery
+  }
+})
+
+await t.test('pomodoro: what a start says about an unlogged one before it is shown', async () => {
+  const { M, ctx, server, toasts } = await fresh(file)
+  const rest = ctx.rest
+  ctx.rest = async (p, o) => ({ ...(await rest(p, o)), ...(p === '/timer' && o && o.method === 'POST' ? { note: 'Add its 100 minutes there.' } : {}) })
+  await M.timerAction({ op: 'start', kind: 'pomodoro' })
+  assert.deepStrictEqual(toasts(), ['Add its 100 minutes there.'])
+  // the same for a start that waited in the outbox
+  server.timer = null
+  server.down = true
+  await M.timerAction({ op: 'start', kind: 'pomodoro' })
+  server.down = false
+  M.calls.length = 0
+  await M.replayOutbox()
+  assert.deepStrictEqual(toasts(), ['Add its 100 minutes there.'])
 })
 
 await t.test('the old Time zones tool is gone, and its id opens the world clock', async () => {
